@@ -16,8 +16,7 @@ on:
       - 'webpack.config.js'
       - 'vendor/**'
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -56,10 +55,7 @@ jobs:
             echo "Dry run for v$version"
             exit 0
           fi
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version v$version"
-            exit 1
-          fi
+          bash .github/scripts/publish_release.sh --check-vsix-tag "$version"
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
             echo "::error::Tag $GITHUB_REF_NAME must point to a commit in main history"
             exit 1
@@ -68,21 +64,15 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          endpoint="repos/$GITHUB_REPOSITORY/environments/production"
-          gh api "$endpoint" | jq -e '
-            .deployment_branch_policy.custom_branch_policies and
-            any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))
-          ' > /dev/null || { echo "::error::production must require a reviewer and use custom deployment policies"; exit 1; }
-          gh api "$endpoint/deployment-branch-policies" | jq -e '
-            any(.branch_policies[]; .name == "v*" and .type == "tag")
-          ' > /dev/null || { echo "::error::production must allow the v* tag deployment policy"; exit 1; }
+        run: bash .github/scripts/validate_release.sh
 
   lint-and-test:
     name: Release gate (lint + Linux test)
     needs: validate
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Disable CRLF conversion
         run: git config --global core.autocrlf false
@@ -140,6 +130,8 @@ jobs:
             cross: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Disable CRLF conversion
         run: git config --global core.autocrlf false
@@ -188,6 +180,8 @@ jobs:
     needs: [validate, build]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +212,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Recheck production approval policy before publishing to stores
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/validate_release.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
@@ -243,6 +242,7 @@ jobs:
           subject-path: vsix/*.vsix
       - name: Publish to VS Code Marketplace
         id: marketplace
+        if: github.ref_name == format('v{0}', needs.validate.outputs.version)
         continue-on-error: true
         env:
           VSCE_PAT: ${{ secrets.AZURE_PAT }}
@@ -258,6 +258,7 @@ jobs:
           exit "$failed"
       - name: Publish to Open VSX
         id: openvsx
+        if: github.ref_name == format('v{0}', needs.validate.outputs.version)
         continue-on-error: true
         env:
           OVSX_PAT: ${{ secrets.OPEN_VSX_PAT }}
@@ -273,11 +274,11 @@ jobs:
           exit "$failed"
       - name: Create GitHub Release
         id: github-release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        # zizmor: ignore[superfluous-actions] keeps gh-release for generated notes + file upload UX
-        with:
-          generate_release_notes: true
-          files: vsix/*.vsix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/validate_release.sh --publish-check
+          bash .github/scripts/publish_release.sh vsix/*.vsix
       - name: Publish summary
         if: ${{ !cancelled() }}
         env:
