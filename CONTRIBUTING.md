@@ -155,22 +155,38 @@ Whenever you add, rename, or remove an MCP tool:
    (`npm version X.Y.Z --no-git-tag-version`) and add a dated section to
    `CHANGELOG.md`. The release workflow rejects a tag that does not match
    both files or is not in `main` history.
-2. Commit, tag `vX.Y.Z`, and push the tag:
+2. Merge a normal version PR and confirm CI passed on the resulting
+   `main` commit. Create and push an unsigned tag from that commit:
    ```sh
-   git commit -am "chore: release vX.Y.Z"
-   git tag vX.Y.Z
-   git push --follow-tags
+   git fetch origin main
+   git -c tag.gpgSign=false tag vX.Y.Z origin/main
+   git push origin refs/tags/vX.Y.Z
    ```
 3. `.github/workflows/release.yml` will:
    - Run the release gate (lint + typecheck + Linux test).
    - Build all 7 platform-specific VSIX.
-   - Publish to VS Code Marketplace (`VSCE_PAT`/`AZURE_PAT` secret).
+   - Wait for `production` approval before publishing.
+   - Publish to VS Code Marketplace (`AZURE_PAT` secret).
    - Publish to Open VSX (`OPEN_VSX_PAT` secret).
-   - Create a GitHub Release with all VSIX attached.
+   - Publish a GitHub Release with all VSIX attached.
 4. Marketplace / Open VSX secrets must be set up by an admin before the
    first release:
    - **`AZURE_PAT`** — Azure DevOps PAT scoped to "Marketplace (Manage)".
    - **`OPEN_VSX_PAT`** — Open VSX PAT from <https://open-vsx.org/user-settings/tokens>.
+
+For a GitHub-only prerelease, use a tag such as `vX.Y.Z-rc.1` with the same
+numeric package version. The workflow skips both stores so a prerelease
+does not use up the stable store version. GitHub does not mark it Latest.
+
+Use `vX.Y.Z` or `vX.Y.Z-<prerelease>` for release tags, without `+build` metadata.
+
+Store failures are warnings. To retry them, rerun the workflow; both stores
+skip existing versions, and the GitHub Release step refuses to change any
+existing Release. If publication left an unpublished draft for the tag,
+delete the draft even if it contains partial assets, keep the tag, and use
+**Re-run failed jobs**. If the Release is already published, do not change
+it or rerun publication to repair it. Verify the VSIX assets and release
+a new patch version if needed.
 
 ## Testing on hardware
 
