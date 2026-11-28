@@ -178,6 +178,8 @@ For a GitHub-only prerelease, use a tag such as `vX.Y.Z-rc.1` with the same
 numeric package version. The workflow skips both stores so a prerelease
 does not use up the stable store version. GitHub does not mark it Latest.
 
+Use `vX.Y.Z` or `vX.Y.Z-<prerelease>` for release tags, without `+build` metadata.
+
 Store failures are warnings. To retry them, rerun the workflow; both stores
 skip existing versions, and the GitHub Release step refuses to change any
 existing Release. If publication left an unpublished draft for the tag,
