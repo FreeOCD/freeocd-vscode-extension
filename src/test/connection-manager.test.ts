@@ -55,6 +55,7 @@ suite('ConnectionManager', () => {
       await f.entered.promise;
       await f.connection.disconnect();
       assert.equal(f.connection.getInfo().state, 'disconnected');
+      assert.equal(f.closed, stage === 'backend' ? 0 : 1, 'close any available handle before init settles');
       f.pending.resolve();
       await rejected;
       assert.equal(f.closed, 1);

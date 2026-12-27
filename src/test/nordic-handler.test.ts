@@ -22,6 +22,7 @@ const token = { isCancelled: () => false };
 const firmware = Uint8Array.of(1, 2, 3, 4, 5);
 
 function fixture(options: {
+  flash?: TargetDefinition['flash'];
   controller?: 'rramc' | 'nvmc';
   block?: () => Uint32Array;
   single?: () => number;
@@ -30,7 +31,11 @@ function fixture(options: {
   idr?: number;
   unlocked?: number | null;
 } = {}) {
-  const definition = { ...target, flashController: { ...target.flashController, type: options.controller ?? 'rramc' } };
+  const definition = {
+    ...target,
+    flash: options.flash ?? target.flash,
+    flashController: { ...target.flashController, type: options.controller ?? 'rramc' }
+  };
   let count = 0, bank = 0, lastAddress = 0, eraseTriggers = 0;
   const writes: Uint32Array[] = [];
   const fallbackAddresses: number[] = [];
@@ -129,6 +134,16 @@ suite('NordicHandler', () => {
     await assert.rejects(f.flash(0x1004), /outside target flash/u);
     await assert.rejects(f.flash(0x1000, new Uint8Array(0)), /empty/u);
     assert.deepEqual(f.writes, []);
+  });
+
+  test('accepts a target without flash.size but enforces alignment and the 32-bit range', async () => {
+    const f = fixture({ flash: { address: '0x1000' } });
+    await assert.rejects(f.flash(0x0ffc), /outside target flash/u);
+    await assert.rejects(f.flash(0x1001), /4-byte aligned/u);
+    await assert.rejects(f.flash(0xfffffffc), /outside target flash/u);
+    assert.deepEqual(f.writes, []);
+    await f.flash(0xfffffff8);
+    assert.deepEqual(f.writes, [Uint32Array.of(0x04030201, 0xffffff05)]);
   });
 
   test('does not trigger mass erase on a CTRL-AP mismatch', async () => {

@@ -144,11 +144,17 @@ export class NordicHandler extends PlatformHandler {
 
     const paddedSize = Math.ceil(firmware.length / 4) * 4;
     const flashBase = Number(this.target.flash.address);
-    const flashSize = Number(this.target.flash.size);
-    const flashEnd = flashBase + flashSize;
-    if (!Number.isSafeInteger(flashBase) || flashBase < 0 ||
-        !Number.isSafeInteger(flashSize) || flashSize <= 0 || flashEnd > 0x100000000) {
-      throw new FreeOcdError('Target has invalid or missing flash bounds.', 'INVALID_TARGET');
+    const addressSpaceEnd = 0x100000000;
+    let flashEnd = addressSpaceEnd;
+    if (this.target.flash.size !== undefined) {
+      const flashSize = Number(this.target.flash.size);
+      flashEnd = flashBase + flashSize;
+      if (!Number.isSafeInteger(flashSize) || flashSize <= 0 || flashEnd > addressSpaceEnd) {
+        throw new FreeOcdError('Target has invalid flash bounds.', 'INVALID_TARGET');
+      }
+    }
+    if (!Number.isSafeInteger(flashBase) || flashBase < 0 || flashBase >= addressSpaceEnd) {
+      throw new FreeOcdError('Target has an invalid flash base address.', 'INVALID_TARGET');
     }
     if (!Number.isSafeInteger(startAddress) || startAddress % 4 !== 0) {
       throw new FreeOcdError('Firmware start address must be 4-byte aligned.', 'INVALID_FIRMWARE');

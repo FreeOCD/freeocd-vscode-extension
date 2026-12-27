@@ -29,6 +29,10 @@ export interface Dap {
   adi: DapAdi;
 }
 
+interface PendingTransport {
+  close(): Promise<void>;
+}
+
 /**
  * Events emitted by `ConnectionManager`:
  *   - `stateChanged` → `(info: ConnectionInfo) => void`
@@ -36,6 +40,7 @@ export interface Dap {
 export class ConnectionManager extends EventEmitter {
   private backend: TransportBackend | undefined;
   private transport: DapjsTransport | undefined;
+  private pendingTransport: PendingTransport | undefined;
   private current: ConnectionInfo;
   private dap: Dap | undefined;
   private generation = 0;
@@ -109,11 +114,14 @@ export class ConnectionManager extends EventEmitter {
     this.updateState({ state: 'connecting', method: backend.method, probe });
     log.info(`Connecting to probe ${describe(probe)}...`);
 
-    let transport: DapjsTransport | undefined;
+    let pending: PendingTransport | undefined;
     try {
       assertCurrent();
-      transport = await backend.open(probe);
+      const transport = await backend.open(probe);
+      let closing: Promise<void> | undefined;
+      pending = { close: () => closing ??= Promise.resolve().then(() => transport.close()) };
       assertCurrent();
+      this.pendingTransport = pending;
       await transport.open();
       assertCurrent();
 
@@ -136,16 +144,20 @@ export class ConnectionManager extends EventEmitter {
       await adi.connect();
       assertCurrent();
 
+      this.pendingTransport = undefined;
       this.transport = transport;
       this.dap = { proxy, adi };
       this.updateState({ state: 'connected', method: backend.method, probe });
       log.info(`Connected to probe ${describe(probe)}.`);
     } catch (err) {
-      if (transport) {
+      if (pending) {
         try {
-          await transport.close();
+          await pending.close();
         } catch (closeErr) {
           log.warn(`Transport close warning: ${(closeErr as Error).message}`);
+        }
+        if (this.pendingTransport === pending) {
+          this.pendingTransport = undefined;
         }
       }
       assertCurrent();
@@ -165,15 +177,17 @@ export class ConnectionManager extends EventEmitter {
     if (this.disconnecting) {
       return this.disconnecting;
     }
-    const { dap, transport } = this;
+    const { dap, transport, pendingTransport } = this;
     const { probe } = this.current;
     this.dap = undefined;
     this.transport = undefined;
-    if (!dap && !transport) {
+    this.pendingTransport = undefined;
+    const closeTransport = pendingTransport?.close ?? (transport && (() => transport.close()));
+    if (!dap && !closeTransport) {
       this.updateState({ state: 'disconnected', method: this.backend?.method ?? 'hid', probe });
       return;
     }
-    this.disconnecting = this.closeConnection(dap, transport, probe);
+    this.disconnecting = this.closeConnection(dap, closeTransport, probe);
     try {
       await this.disconnecting;
     } finally {
@@ -182,7 +196,7 @@ export class ConnectionManager extends EventEmitter {
   }
 
   private async closeConnection(
-    dap: Dap | undefined, transport: DapjsTransport | undefined, probe: ProbeInfo | undefined
+    dap: Dap | undefined, closeTransport: (() => Promise<void>) | undefined, probe: ProbeInfo | undefined
   ): Promise<void> {
     try {
       if (dap) {
@@ -192,7 +206,7 @@ export class ConnectionManager extends EventEmitter {
           log.warn(`Proxy disconnect warning: ${(err as Error).message}`);
         }
       }
-      await transport?.close();
+      await closeTransport?.();
     } finally {
       this.updateState({
         state: 'disconnected',
