@@ -153,7 +153,7 @@ export class FreeocdTaskTerminal implements vscode.Pseudoterminal {
       log.error(err as Error);
       this.closeEmitter.fire(1);
     } finally {
-      if (targetOverridden && previousTarget) {
+      if (targetOverridden && previousTarget && this.targets.getCurrent()?.id === this.def.target) {
         try {
           this.targets.select(previousTarget.id);
         } catch (restoreErr) {

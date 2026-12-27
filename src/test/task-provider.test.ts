@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import type { Flasher } from '../flasher/flasher';
+import type { TargetDefinition } from '../common/types';
 import { FreeocdTaskTerminal } from '../tasks/task-provider';
 
 suite('Verify task', () => {
@@ -42,4 +43,37 @@ suite('Verify task', () => {
     assert.equal(code, 1);
     assert.match(output, /Probe disconnected/);
   });
+});
+
+suite('Task target selection', () => {
+  for (const change of ['none', 'manual', 'error'] as const) {
+    test(`preserves the appropriate target after ${change}`, async () => {
+      const previous = { id: 'previous' } as TargetDefinition;
+      const temporary = { id: 'temporary' } as TargetDefinition;
+      const manual = { id: 'manual' } as TargetDefinition;
+      let current = previous;
+      const terminal = new FreeocdTaskTerminal(
+        { type: 'freeocd', action: 'recover', target: temporary.id },
+        vscode.TaskScope.Workspace,
+        {
+          flash: async () => assert.fail('Unexpected flash'),
+          verify: async () => assert.fail('Unexpected verify'),
+          recover: async () => {
+            assert.equal(current, temporary);
+            if (change === 'manual') { current = manual; }
+            if (change === 'error') { throw new Error('Recovery failed'); }
+          }
+        },
+        { getCurrent: () => current, select: (id) => (current = id === temporary.id ? temporary : previous) }
+      );
+      try {
+        const exited = new Promise<number | void>((resolve) => terminal.onDidClose(resolve));
+        terminal.open();
+        assert.equal(await exited, change === 'error' ? 1 : 0);
+        assert.equal(current, change === 'manual' ? manual : previous);
+      } finally {
+        terminal.close();
+      }
+    });
+  }
 });

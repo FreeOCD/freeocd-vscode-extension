@@ -13,23 +13,30 @@ import * as vscode from 'vscode';
 import type { Flasher } from './flasher';
 import { log } from '../common/logger';
 
+const DEBOUNCE_MS = 200;
+
 export class AutoFlashWatcher {
   private watcher: vscode.FileSystemWatcher | undefined;
   private disposed = false;
   private currentUri: vscode.Uri | undefined;
   private generation = 0;
+  private debounce: ReturnType<typeof setTimeout> | undefined;
+  private pending: { uri: vscode.Uri; generation: number } | undefined;
+  private flashing = false;
 
   constructor(
     private readonly flasher: Pick<Flasher, 'flash'>,
     private readonly confirmFlash = (message: string, yes: string, no: string) =>
       vscode.window.showInformationMessage(message, yes, no),
     private readonly createWatcher = (pattern: vscode.RelativePattern) =>
-      vscode.workspace.createFileSystemWatcher(pattern, false, false, true)
+      vscode.workspace.createFileSystemWatcher(pattern, false, false, true),
+    private readonly debounceMs = DEBOUNCE_MS
   ) {}
 
   public dispose(): void {
     this.disposed = true;
     this.generation++;
+    this.clearPending();
     this.watcher?.dispose();
     this.watcher = undefined;
   }
@@ -43,6 +50,7 @@ export class AutoFlashWatcher {
    */
   public async update(uri: vscode.Uri | undefined): Promise<void> {
     this.generation++;
+    this.clearPending();
     this.watcher?.dispose();
     this.watcher = undefined;
     this.currentUri = uri;
@@ -64,11 +72,34 @@ export class AutoFlashWatcher {
     log.info(`Auto-flash watching ${uri.fsPath}`);
   }
 
-  private async onChange(uri: vscode.Uri, watcher: vscode.FileSystemWatcher): Promise<void> {
+  private clearPending(): void {
+    clearTimeout(this.debounce);
+    this.debounce = undefined;
+    this.pending = undefined;
+  }
+
+  private onChange(uri: vscode.Uri, watcher: vscode.FileSystemWatcher): void {
     if (this.watcher !== watcher) {
       return;
     }
-    const generation = ++this.generation;
+    clearTimeout(this.debounce);
+    this.pending = { uri, generation: ++this.generation };
+    this.debounce = setTimeout(() => {
+      this.debounce = undefined;
+      this.flushPending();
+    }, this.debounceMs);
+  }
+
+  private flushPending(): void {
+    if (this.flashing || this.debounce || !this.pending) {
+      return;
+    }
+    const { uri, generation } = this.pending;
+    this.pending = undefined;
+    void this.flashChange(uri, generation).catch((err: Error) => log.error(err));
+  }
+
+  private async flashChange(uri: vscode.Uri, generation: number): Promise<void> {
     const config = vscode.workspace.getConfiguration('freeocd');
     const confirm = config.get<boolean>('autoFlash.confirmBeforeFlash', true);
     const verify = config.get<boolean>('flash.verifyAfterFlash', true);
@@ -87,10 +118,12 @@ export class AutoFlashWatcher {
     if (generation !== this.generation) {
       return;
     }
+    this.flashing = true;
     try {
       await this.flasher.flash(uri, { verifyAfterFlash: verify });
-    } catch (err) {
-      log.error(err as Error);
+    } finally {
+      this.flashing = false;
+      this.flushPending();
     }
   }
 }

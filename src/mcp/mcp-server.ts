@@ -36,6 +36,8 @@ import {
   ListToolsRequestSchema,
   ListPromptsRequestSchema,
   GetPromptRequestSchema,
+  ErrorCode,
+  McpError,
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
   ReadResourceRequestSchema,
@@ -257,6 +259,10 @@ async function main(): Promise<void> {
       throw new Error(`Unknown prompt: ${request.params.name}`);
     }
     const args = (request.params.arguments ?? {}) as Record<string, string | undefined>;
+    const missing = prompt.arguments.filter((arg) => arg.required && !args[arg.name]?.trim());
+    if (missing.length) {
+      throw new McpError(ErrorCode.InvalidParams, `Missing required prompt arguments: ${missing.map((arg) => arg.name).join(', ')}`);
+    }
     const body = prompt.render(args);
     return {
       description: prompt.description,
@@ -342,12 +348,18 @@ async function main(): Promise<void> {
     const res = resources.find((r) => r.uri === request.params.uri);
     if (!res) {
       if (request.params.uri === STATUS_RESOURCE_URI) {
+        const text = readStatusJson();
+        try {
+          JSON.parse(text);
+        } catch {
+          throw new McpError(ErrorCode.InternalError, 'FreeOCD status.json contains invalid JSON.');
+        }
         return {
           contents: [
             {
               uri: request.params.uri,
               mimeType: 'application/json',
-              text: readStatusJson()
+              text
             }
           ]
         };

@@ -136,6 +136,10 @@ export class TargetManager {
     const buffer = new TextEncoder().encode(JSON.stringify(validated, null, 2) + '\n');
     await vscode.workspace.fs.writeFile(fileUri, buffer);
     this.targets.set(validated.id, validated);
+    if (this.current?.id === validated.id) {
+      this.current = validated;
+      this.changeEmitter.fire(validated);
+    }
     log.info(`Saved user target: ${validated.id} -> ${fileUri.fsPath}`);
     return fileUri;
   }
