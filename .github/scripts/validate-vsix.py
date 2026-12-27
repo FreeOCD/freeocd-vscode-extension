@@ -46,6 +46,7 @@ REQUIRED = (
     "extension/node_modules/node-hid/package.json",
     "extension/node_modules/node-hid/nodehid.js",
     "extension/node_modules/node-hid/binding-options.js",
+    "extension/node_modules/node-hid/report-descriptor.js",
     "extension/node_modules/pkg-prebuilds/bindings.js",
     "extension/node_modules/pkg-prebuilds/lib/prebuild.js",
 )

@@ -42,7 +42,8 @@ critical moments of development. We hold ourselves to that standard:
 - **Tasks API**: chain flash / verify / recover from `tasks.json`.
 - **Walkthrough + viewsWelcome + LanguageStatusItem**: first-run UX.
 - **7 platform-specific VSIX** builds: macOS arm64 / x64, Windows x64 / ARM,
-  Linux x64 / arm64 / armhf (ChromeOS Crostini covered).
+  Linux x64 / arm64 / armhf (ChromeOS Crostini covered). The armhf build is
+  for VS Code 1.150 and earlier; newer versions no longer ship a 32-bit ARM build.
 
 ## Quick start
 
