@@ -7,9 +7,8 @@
  * -------
  * vendor/dapjs/tsconfig.json does not set `typeRoots`, so the TypeScript
  * compiler walks up the directory tree and pulls in the root
- * freeocd-vscode-extension `node_modules/@types/*` packages. webpack depends
- * on `@types/eslint-scope@3.7.7`, which conflicts with `eslint@10.x` bundled
- * at the root and fails the dapjs build with TS2416 errors.
+ * freeocd-vscode-extension `node_modules/@types/*` packages, which can
+ * conflict with the submodule's own TypeScript dependencies.
  *
  * Fix
  * ---
