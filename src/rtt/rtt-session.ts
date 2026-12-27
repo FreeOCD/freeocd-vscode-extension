@@ -42,6 +42,7 @@ const DISCONNECTED_STATE: RttState = { connected: false, numBufUp: 0, numBufDown
 export class RttSession {
   private handler: RttHandler | undefined;
   private terminal: RttTerminal | undefined;
+  private discovery: symbol | undefined;
 
   constructor(
     private readonly deps: RttSessionDeps,
@@ -91,7 +92,10 @@ export class RttSession {
     if (!targets.getCurrent()) {
       throw new NoTargetError();
     }
-    if (!operationLock.tryAcquire('RTT', 'RttSession.connect')) {
+    if (this.handler) {
+      return this.handler;
+    }
+    if (this.discovery || !operationLock.tryAcquire('RTT', 'RttSession.connect')) {
       const held = operationLock.getCurrent();
       throw new FreeOcdError(
         `Cannot connect RTT: ${held ?? 'another'} operation is already in progress.`,
@@ -99,22 +103,33 @@ export class RttSession {
       );
     }
 
-    let lockOwned = true;
+    const discovery = Symbol();
+    this.discovery = discovery;
+    const ownsDiscovery = () => this.discovery === discovery && operationLock.isLockedBy('RTT');
     let processor: CortexMProcessor | undefined;
     let resumeOnFailure = false;
     try {
       const config = vscode.workspace.getConfiguration('freeocd');
       const { RttHandler } = await import('./rtt-handler');
+      if (!ownsDiscovery()) {
+        return null;
+      }
       processor = this.createProcessor(connection.getDap().proxy);
 
       log.info('RTT: issuing soft reset + halt to clean up target state...');
       try {
         const wasHalted = await processor.isHalted().catch((err: unknown) => {
           log.warn(`RTT could not read the pre-scan run state: ${(err as Error).message}`);
-          return false;
+          return true;
         });
+        if (!ownsDiscovery()) {
+          return null;
+        }
         await processor.softReset();
         await new Promise((r) => setTimeout(r, 1000));
+        if (!ownsDiscovery()) {
+          return null;
+        }
         resumeOnFailure = !wasHalted;
         await processor.halt();
       } catch (err) {
@@ -124,6 +139,9 @@ export class RttSession {
         log.warn(`RTT pre-init reset warning: ${(err as Error).message}`);
       }
 
+      if (!ownsDiscovery()) {
+        return null;
+      }
       const scanStart =
         options?.scanStart ?? parseInt(config.get<string>('rtt.scanStart', '0x20000000'), 16);
       const scanRange =
@@ -132,8 +150,8 @@ export class RttSession {
         scanStartAddress: scanStart,
         scanRange
       });
-      const count = await handler.init();
-      if (count < 0) {
+      const count = await handler.init(ownsDiscovery);
+      if (count < 0 || !ownsDiscovery()) {
         return null;
       }
 
@@ -144,25 +162,28 @@ export class RttSession {
         log.warn(`RTT resume warning: ${(err as Error).message}`);
       }
 
+      if (!ownsDiscovery()) {
+        return null;
+      }
       this.handler = handler;
       stateManager.attachProcessor(processor);
       stateManager.startPolling();
-      // Session now owns the RTT lock for its entire lifetime; only
-      // `teardown()` will release it. Flip the flag so the `finally`
-      // block below skips its cleanup path.
-      lockOwned = false;
+      this.discovery = undefined;
       this.deps.onSessionChanged();
       return handler;
     } finally {
-      if (lockOwned) {
-        if (processor && resumeOnFailure) {
+      if (this.discovery === discovery) {
+        if (ownsDiscovery() && processor && resumeOnFailure) {
           try {
             await processor.resume();
           } catch (err) {
             log.warn(`RTT failed to restore the core after an unsuccessful scan: ${(err as Error).message}`);
           }
         }
-        operationLock.release('RTT');
+        if (this.discovery === discovery) {
+          this.discovery = undefined;
+          operationLock.release('RTT');
+        }
       }
     }
   }
@@ -208,6 +229,7 @@ export class RttSession {
 
   private releaseResources(): void {
     const { stateManager, operationLock } = this.deps;
+    this.discovery = undefined;
     // Always stop the poll loop first — continuing to issue DAP transfers
     // while we're disposing the terminal only invites more failures.
     stateManager.stopPolling();

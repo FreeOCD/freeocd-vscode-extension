@@ -27,7 +27,9 @@ suite('Intel HEX parser', () => {
     ['non-record text', 'firmware\n:01001000AA45', /expected a HEX record/i],
     ['data after EOF', `${eof}\n:01001000AA45`, /after EOF/i],
     ['checksum mismatch', ':01001000AA44', /checksum/i],
-    ['out-of-range 32-bit data', ':02000004FFFFFC\n:02FFFF00000000', /32-bit/i]
+    ['out-of-range 32-bit data', ':02000004FFFFFC\n:02FFFF00000000', /32-bit/i],
+    ['an unsupported type', `:00000006FA\n:01001000AA45\n${eof}`, /unsupported Intel HEX record type 0x06/i],
+    ['a sparse image beyond the span limit', `:01000000AA55\n:0200000480007A\n:01001000AA45\n${eof}`, /exceeding the 67108864-byte limit/i]
   ] as const) {
     test(`rejects ${name}`, () => {
       assert.throws(() => parseIntelHex(input), expected);

@@ -19,6 +19,8 @@
 
 import { HexParseError } from '../common/errors';
 
+const MAX_IMAGE_SPAN = 64 * 1024 * 1024;
+
 export interface ParsedHex {
   data: Uint8Array;
   startAddress: number;
@@ -143,8 +145,7 @@ export function parseIntelHex(hex: string): ParsedHex {
         // start segment / linear address — ignored.
         break;
       default:
-        // Unknown record type; silently skip but log via caller if desired.
-        break;
+        throw new HexParseError(`Unsupported Intel HEX record type 0x${recordType.toString(16).padStart(2, '0')}: ${line}`);
     }
   }
 
@@ -153,6 +154,9 @@ export function parseIntelHex(hex: string): ParsedHex {
   }
 
   const size = maxAddress - minAddress;
+  if (size > MAX_IMAGE_SPAN) {
+    throw new HexParseError(`Intel HEX image spans ${size} bytes, exceeding the ${MAX_IMAGE_SPAN}-byte limit.`);
+  }
   const buffer = new Uint8Array(size);
   buffer.fill(0xff);
   for (const { address, value } of entries) {

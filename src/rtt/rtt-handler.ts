@@ -83,10 +83,13 @@ export class RttHandler {
     };
   }
 
-  public async init(): Promise<number> {
+  public async init(shouldContinue: () => boolean): Promise<number> {
     log.info('Locating RTT control block...');
 
     for (let offset = 0; offset < this.scanRange; offset += this.scanStride) {
+      if (!shouldContinue()) {
+        return -1;
+      }
       try {
         const data32 = await this.processor.readBlock(
           this.scanStartAddress + offset,
@@ -104,6 +107,9 @@ export class RttHandler {
       }
     }
 
+    if (!shouldContinue()) {
+      return -1;
+    }
     if (!this.rttCtrlAddr) {
       log.warn('RTT control block not found.');
       return -1;
