@@ -27,9 +27,11 @@ import { log } from '../common/logger';
 import { loadDapjs } from '../common/dapjs-loader';
 import { resolveHexUri as resolveWorkspaceHexUri } from '../common/hex-path';
 import type { CortexMProcessor, DapAdi } from '../dap/dapjs-types';
+import type { OperationLock } from '../common/operation-lock';
 
 export interface McpToolContext {
   connection: ConnectionManager;
+  operationLock: OperationLock;
   targets: TargetManager;
   flasher: Flasher;
   sessionLog: SessionLog;
@@ -245,11 +247,12 @@ async function testTargetDefinition(ctx: McpToolContext, id: string): Promise<un
   const { adi } = ctx.connection.getDap();
   const result: Record<string, unknown> = { target: target.id };
   if (target.ctrlAp) {
-    const idr = await readAPReg(adi, target.ctrlAp.num, 0x0fc);
+    const { num, idr: expectedIdr } = target.ctrlAp;
+    const idr = await withDapLock(ctx, 'MCP target test', () => readAPReg(adi, num, 0x0fc));
     result.ctrlApIdr = idr !== undefined ? `0x${idr.toString(16).toUpperCase()}` : null;
-    result.ctrlApIdrExpected = target.ctrlAp.idr;
+    result.ctrlApIdrExpected = expectedIdr;
     result.ctrlApIdrMatches =
-      idr !== undefined && idr === parseInt(target.ctrlAp.idr, 16);
+      idr !== undefined && idr === parseInt(expectedIdr, 16);
   }
   return result;
 }
@@ -308,6 +311,15 @@ interface DapCallers {
   callProxy(method: string, ...methodArgs: unknown[]): Promise<unknown>;
 }
 
+async function withDapLock<T>(ctx: McpToolContext, owner: string, run: () => T | Promise<T>): Promise<T> {
+  const token = ctx.operationLock.acquireOrThrow('DAP', owner);
+  try {
+    return await run();
+  } finally {
+    ctx.operationLock.release(token);
+  }
+}
+
 /**
  * Wrap a low-level handler with connection checking and reflective DAP
  * accessors. The low-level passthrough tools dispatch by method name onto
@@ -339,7 +351,7 @@ function dapHandler(
       }
       return f.apply(proxy, methodArgs);
     };
-    return fn({ adi, callAdi, callProxy }, args);
+    return withDapLock(ctx, 'MCP DAP', () => fn({ adi, callAdi, callProxy }, args));
   };
 }
 
@@ -398,8 +410,10 @@ function processorHandler(
       throw new NotConnectedError();
     }
     const { proxy } = ctx.connection.getDap();
-    const dapjs = loadDapjs();
-    return fn(new dapjs.CortexM(proxy), args);
+    return withDapLock(ctx, 'MCP processor', () => {
+      const dapjs = loadDapjs();
+      return fn(new dapjs.CortexM(proxy), args);
+    });
   };
 }
 

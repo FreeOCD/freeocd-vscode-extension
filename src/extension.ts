@@ -219,6 +219,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const mcpContext: McpToolContext = {
     connection,
+    operationLock,
     targets,
     flasher,
     sessionLog,

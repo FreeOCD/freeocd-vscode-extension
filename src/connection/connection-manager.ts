@@ -17,7 +17,7 @@
 import { EventEmitter } from 'events';
 import type { DapjsTransport, TransportBackend } from '../transport/transport-interface';
 import type { ConnectionInfo, ProbeInfo } from '../common/types';
-import { NotConnectedError, FreeOcdError } from '../common/errors';
+import { CancelledError, NotConnectedError, FreeOcdError } from '../common/errors';
 import { log } from '../common/logger';
 import { loadDapjs } from '../common/dapjs-loader';
 import type { CmsisDapProxy, DapAdi } from '../dap/dapjs-types';
@@ -38,8 +38,10 @@ export class ConnectionManager extends EventEmitter {
   private transport: DapjsTransport | undefined;
   private current: ConnectionInfo;
   private dap: Dap | undefined;
+  private generation = 0;
+  private disconnecting: Promise<void> | undefined;
 
-  constructor(backend?: TransportBackend) {
+  constructor(backend?: TransportBackend, private readonly getDapjs = loadDapjs) {
     super();
     this.backend = backend;
     this.current = { state: 'disconnected', method: 'hid' };
@@ -79,41 +81,46 @@ export class ConnectionManager extends EventEmitter {
   }
 
   public async connect(probe: ProbeInfo): Promise<void> {
-    if (!this.backend) {
+    const backend = this.backend;
+    if (!backend) {
       throw new FreeOcdError('No transport backend registered.', 'NO_BACKEND');
     }
 
-    // Reject concurrent connect() calls so two in-flight attempts can't race
-    // on the same probe (e.g. UI double-click + MCP connect_probe). Only a
-    // fully 'connected' prior session is torn down here; a 'connecting' one
-    // must finish (or fail) before another attempt is allowed. See AI_REVIEW
-    // checklist item STA-03 ("Concurrent connect calls rejected or coalesced").
-    if (this.current.state === 'connecting') {
+    if (this.current.state === 'connecting' || this.disconnecting) {
       throw new FreeOcdError(
         'A connection attempt is already in progress.',
         'ALREADY_CONNECTING'
       );
     }
-    // Also tear down after a failed prior attempt: the previous connect() may
-    // have opened a transport before failing during `adi.connect()`, leaving
-    // `this.transport` populated. Without this cleanup, a retry would open a
-    // second HID handle and orphan the first.
-    if (this.current.state === 'connected' || this.current.state === 'error') {
+    if (this.transport) {
+      const expected = this.generation + 1;
       await this.disconnect();
+      if (expected !== this.generation) {
+        throw new CancelledError();
+      }
     }
 
-    this.updateState({ state: 'connecting', method: this.backend.method, probe });
+    const generation = ++this.generation;
+    const assertCurrent = (): void => {
+      if (generation !== this.generation) {
+        throw new CancelledError();
+      }
+    };
+    this.updateState({ state: 'connecting', method: backend.method, probe });
     log.info(`Connecting to probe ${describe(probe)}...`);
 
+    let transport: DapjsTransport | undefined;
     try {
-      const transport = await this.backend.open(probe);
+      assertCurrent();
+      transport = await backend.open(probe);
+      assertCurrent();
       await transport.open();
-      this.transport = transport;
+      assertCurrent();
 
       // Lazy-require DAPjs so the MCP bundle doesn't pull it in. DAPjs is
       // distributed as UMD; we access it through the `out/dap.umd.js` file
       // that `webpack` copies from `vendor/dapjs/dist/`.
-      const dapjs = loadDapjs();
+      const dapjs = this.getDapjs();
       const proxy = new dapjs.CmsisDAP(transport, 0);
       // Wrap the CmsisDAP proxy so ADI (and anything derived from it) shares
       // the same connection. Passing `transport` here would cause ADI to
@@ -127,14 +134,24 @@ export class ConnectionManager extends EventEmitter {
       // probe (count=0 in the response), so we must call ADI.connect() here
       // rather than only proxy.connect().
       await adi.connect();
+      assertCurrent();
 
+      this.transport = transport;
       this.dap = { proxy, adi };
-      this.updateState({ state: 'connected', method: this.backend.method, probe });
+      this.updateState({ state: 'connected', method: backend.method, probe });
       log.info(`Connected to probe ${describe(probe)}.`);
     } catch (err) {
+      if (transport) {
+        try {
+          await transport.close();
+        } catch (closeErr) {
+          log.warn(`Transport close warning: ${(closeErr as Error).message}`);
+        }
+      }
+      assertCurrent();
       this.updateState({
         state: 'error',
-        method: this.backend.method,
+        method: backend.method,
         probe,
         error: (err as Error).message
       });
@@ -144,24 +161,43 @@ export class ConnectionManager extends EventEmitter {
   }
 
   public async disconnect(): Promise<void> {
+    this.generation++;
+    if (this.disconnecting) {
+      return this.disconnecting;
+    }
+    const { dap, transport } = this;
+    const { probe } = this.current;
+    this.dap = undefined;
+    this.transport = undefined;
+    if (!dap && !transport) {
+      this.updateState({ state: 'disconnected', method: this.backend?.method ?? 'hid', probe });
+      return;
+    }
+    this.disconnecting = this.closeConnection(dap, transport, probe);
     try {
-      if (this.dap) {
+      await this.disconnecting;
+    } finally {
+      this.disconnecting = undefined;
+    }
+  }
+
+  private async closeConnection(
+    dap: Dap | undefined, transport: DapjsTransport | undefined, probe: ProbeInfo | undefined
+  ): Promise<void> {
+    try {
+      if (dap) {
         try {
-          await this.dap.proxy.disconnect();
+          await dap.proxy.disconnect();
         } catch (err) {
           log.warn(`Proxy disconnect warning: ${(err as Error).message}`);
         }
       }
-      if (this.transport) {
-        await this.transport.close();
-      }
+      await transport?.close();
     } finally {
-      this.transport = undefined;
-      this.dap = undefined;
       this.updateState({
         state: 'disconnected',
         method: this.backend?.method ?? 'hid',
-        probe: this.current.probe
+        probe
       });
     }
   }
@@ -176,4 +212,3 @@ function describe(p: ProbeInfo): string {
   const label = p.product ?? `VID:0x${p.vendorId.toString(16)} PID:0x${p.productId.toString(16)}`;
   return p.serialNumber ? `${label} (${p.serialNumber})` : label;
 }
-

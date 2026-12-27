@@ -33,6 +33,13 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
 /**
  * Poll `predicate` every 5 ms until it returns true or `timeoutMs` elapses.
  * Used for timing-sensitive poll-loop assertions so they are robust against
@@ -162,6 +169,57 @@ suite('StateManager', () => {
     await wait(40);
     assert.strictEqual(proc.calls, before, 'no ticks fired after stop');
     sm.dispose();
+  });
+
+  for (const invalidate of ['stop', 'detach'] as const) {
+    test(`discards an in-flight successful poll after ${invalidate}`, async () => {
+      const sm = new StateManager();
+      const started = deferred<void>();
+      const pending = deferred<unknown>();
+      sm.attachProcessor({
+        getState: () => {
+          started.resolve();
+          return pending.promise;
+        }
+      });
+      sm.setPollIntervalMs(1);
+      sm.startPolling();
+      try {
+        await started.promise;
+        if (invalidate === 'stop') {
+          sm.stopPolling();
+        } else {
+          sm.attachProcessor(null);
+        }
+        pending.resolve({});
+        await pending.promise;
+        assert.strictEqual(sm.getState().isDeviceConnected, false);
+      } finally {
+        sm.dispose();
+      }
+    });
+  }
+
+  test('does not report connection loss from a replaced processor', async () => {
+    const sm = new StateManager();
+    const started = deferred<void>();
+    const pending = deferred<unknown>();
+    let errors = 0;
+    sm.on('stateError', () => errors++);
+    sm.setDeviceConnected(true);
+    sm.attachProcessor({ getState: () => { started.resolve(); return pending.promise; } });
+    sm.setPollIntervalMs(1);
+    sm.startPolling();
+    try {
+      await started.promise;
+      sm.attachProcessor(new FakeProcessor());
+      pending.reject(new Error('stale disconnect'));
+      await assert.rejects(pending.promise);
+      assert.strictEqual(errors, 0);
+      assert.strictEqual(sm.getState().isDeviceConnected, true);
+    } finally {
+      sm.dispose();
+    }
   });
 
   test('dispose is idempotent and stops polling', async () => {
