@@ -8,6 +8,8 @@
     "rootDir": "src",
     "types": ["node", "mocha"],
     "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,

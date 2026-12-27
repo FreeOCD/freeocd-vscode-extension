@@ -53,6 +53,7 @@ import { HexFileDecorationProvider } from './ui/file-decoration-provider';
 import { FreeocdTaskProvider } from './tasks/task-provider';
 
 const WALKTHROUGH_ID = 'FreeOCD.freeocd-extension#freeocd.getStarted';
+let activeConnection: ConnectionManager | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   initLogger();
@@ -78,8 +79,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (backend) {
     registerTransport(backend);
   }
-  const connection = new ConnectionManager(backend);
-
   // --------------------------------------------------------------------------
   // Target manager
   // --------------------------------------------------------------------------
@@ -93,6 +92,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
     return;
   }
+  const connection = new ConnectionManager(backend);
+  activeConnection = connection;
   const targets = new TargetManager(context.extensionUri, context.storageUri);
   await targets.reload();
   const savedId = vscode.workspace.getConfiguration('freeocd').get<string>('target.mcu');
@@ -301,6 +302,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     connection,
     targets,
     bridge,
+    operationLock,
     sessionLog,
     hexUri: hexUriFromConfig,
     rttState: () => rttSession.getState(),
@@ -310,6 +312,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   function publishStatus(): void {
     statusCoordinator.publish();
   }
+  operationLock.on('changed', publishStatus);
 
   const connectionView = vscode.window.createTreeView('freeocd-connection', {
     treeDataProvider: connectionTree
@@ -448,6 +451,15 @@ async function maybeShowWalkthrough(context: vscode.ExtensionContext): Promise<v
 }
 
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
+  const connection = activeConnection;
+  activeConnection = undefined;
+  if (connection && connection.getInfo().state !== 'disconnected') {
+    try {
+      await connection.disconnect();
+    } catch (err) {
+      log.warn(`Probe disconnect during deactivation failed: ${(err as Error).message}`);
+    }
+  }
   log.info('FreeOCD extension deactivating.');
 }
