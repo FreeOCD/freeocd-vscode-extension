@@ -21,7 +21,7 @@ import type { McpRequest } from './mcp-bridge';
 import type { AutoFlashWatcher } from '../flasher/auto-flash-watcher';
 
 import { ALL_TOOLS, EXTENSION_TOOLS } from './tools';
-import { readAPReg, writeAPReg } from '../dap/dap-operations';
+import { DAP_PORT_DEBUG, DAP_TRANSFER_WRITE, DP_REG_SELECT, readAPReg, writeAPReg } from '../dap/dap-operations';
 import { FreeOcdError, NotConnectedError, NoTargetError } from '../common/errors';
 import { log } from '../common/logger';
 import { loadDapjs } from '../common/dapjs-loader';
@@ -384,8 +384,14 @@ const dapHandlers: Record<string, ToolHandler> = {
   dap_read_ap: dapHandler((dap, args) =>
     readAPReg(dap.adi, Number(args.apNum), Number(args.regOffset))
   ),
-  dap_write_ap: dapHandler(async ({ adi }, args) => {
-    await writeAPReg(adi, Number(args.apNum), Number(args.regOffset), Number(args.value));
+  dap_write_ap: dapHandler(async ({ adi, proxy }, args) => {
+    try {
+      await writeAPReg(adi, Number(args.apNum), Number(args.regOffset), Number(args.value));
+    } finally {
+      // Force the hardware write even if ADI already caches SELECT=0, then resync ADI's cache.
+      await proxy.transfer([{ port: DAP_PORT_DEBUG, mode: DAP_TRANSFER_WRITE, register: DP_REG_SELECT, value: 0 }]);
+      await adi.writeDP(DP_REG_SELECT, 0);
+    }
     return { ok: true };
   }),
   dap_read_mem8: dapHandler((dap, args) => dap.callAdi('readMem8', args.address)),

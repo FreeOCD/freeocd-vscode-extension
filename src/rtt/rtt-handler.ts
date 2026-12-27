@@ -69,6 +69,7 @@ export class RttHandler {
   private bufDown: Record<number, RttBuffer> = {};
   private rttCtrlAddr: number | null = null;
   private initialized = false;
+  private readQueue = Promise.resolve();
 
   constructor(private readonly processor: Processor, options: RttOptions = {}) {
     this.scanStartAddress = options.scanStartAddress ?? 0x20000000;
@@ -187,7 +188,13 @@ export class RttHandler {
     return { numBufUp, numBufDown, bufUp, bufDown };
   }
 
-  public async read(bufId: number = 0, maxBytes?: number): Promise<Uint8Array> {
+  public read(bufId: number = 0, maxBytes?: number): Promise<Uint8Array> {
+    const read = this.readQueue.then(() => this.readRing(bufId, maxBytes));
+    this.readQueue = read.then(() => undefined, () => undefined);
+    return read;
+  }
+
+  private async readRing(bufId: number, maxBytes?: number): Promise<Uint8Array> {
     if (!this.initialized) {
       throw new Error('RTT not initialized.');
     }

@@ -221,9 +221,11 @@ export class HidTransport implements DapjsTransport {
     let timedOut = false;
     const timeout = setTimeout(() => {
       timedOut = true;
-      void this.close().catch((err: unknown) => {
-        log.warn(`HID close after read timeout failed: ${(err as Error).message}`);
-      });
+      try {
+        this.device.pause();
+      } catch (err) {
+        log.warn(`HID interrupt after read timeout failed: ${(err as Error).message}`);
+      }
     }, this.readTimeoutMs);
     try {
       this.device.read((error, bytes) => {
@@ -237,16 +239,18 @@ export class HidTransport implements DapjsTransport {
       if (this.closing || this.closed) {
         throw new Error('HID transport was closed during read');
       }
-      return new DataView(new Uint8Array(data).buffer);
-    } catch (err) {
-      if (timedOut) {
-        throw new Error(`HID read timed out after ${this.readTimeoutMs} ms`, { cause: err });
+      if (!timedOut) {
+        return new DataView(new Uint8Array(data).buffer);
       }
-      throw err;
+    } catch (err) {
+      if (!timedOut) {
+        throw err;
+      }
     } finally {
       clearTimeout(timeout);
       this.pendingRead = undefined;
     }
+    throw new Error(`HID read timed out after ${this.readTimeoutMs} ms`);
   }
 
   public async write(data: BufferSource): Promise<void> {

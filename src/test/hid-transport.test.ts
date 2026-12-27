@@ -54,7 +54,7 @@ suite('HidTransport', () => {
     assert.equal((await next).getUint8(1), 2);
   });
 
-  test('a silent probe is interrupted at the deadline and the handle is closed', async () => {
+  test('a silent probe is interrupted at the deadline without closing its handle', async () => {
     const f = fixture(5);
     const read = f.transport.read();
     const rejected = assert.rejects(read, /timed out/u);
@@ -63,8 +63,13 @@ suite('HidTransport', () => {
     }
     f.finish(new Error('interrupted'));
     await rejected;
+    assert.deepEqual(f.events, ['pause']);
+    await f.transport.write(Uint8Array.of(1));
+    const next = f.transport.read();
+    f.finish(null, [2]);
+    assert.equal((await next).getUint8(0), 2);
     await f.transport.close();
-    assert.deepEqual(f.events, ['close', 'pause', 'close']);
+    assert.deepEqual(f.events, ['pause', 'close']);
   });
 
   test('a failed close is surfaced and can be retried', async () => {
