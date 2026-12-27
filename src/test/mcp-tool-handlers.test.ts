@@ -203,7 +203,7 @@ suite('MCP DAP and RTT contracts', () => {
     }, 0);
     const original = CortexM.prototype.readCoreRegister;
     const read: number[] = [];
-    CortexM.prototype.readCoreRegister = async (id) => { read.push(id); return id; };
+    CortexM.prototype.readCoreRegister = async (id: number) => { read.push(id); return id; };
     try {
       const ctx = {
         connection: { isConnected: () => true, getDap: () => ({ proxy }) },

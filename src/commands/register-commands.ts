@@ -39,6 +39,82 @@ export interface CommandDeps {
   mcpPaths: { serverJs: string; extensionDir: string; ipcDir: string };
 }
 
+interface CommandUi {
+  getConfiguration: typeof vscode.workspace.getConfiguration;
+  asRelativePath: typeof vscode.workspace.asRelativePath;
+  showInformationMessage(message: string): unknown;
+  showWarningMessage(message: string): unknown;
+}
+
+interface FlashAndRttCommandDeps extends Pick<CommandDeps, 'hexUriFromConfig' | 'refreshFlasherTree'> {
+  autoFlash: Pick<AutoFlashWatcher, 'update'>;
+  rttSession: Pick<RttSession, 'isConnected' | 'connect' | 'openTerminal'>;
+}
+
+export function createFlashAndRttCommands(
+  { autoFlash, rttSession, hexUriFromConfig, refreshFlasherTree }: FlashAndRttCommandDeps,
+  handleError: (err: unknown) => void,
+  ui: CommandUi = {
+    getConfiguration: vscode.workspace.getConfiguration,
+    asRelativePath: vscode.workspace.asRelativePath,
+    showInformationMessage: vscode.window.showInformationMessage,
+    showWarningMessage: vscode.window.showWarningMessage
+  }
+) {
+  const connectRtt = async (): Promise<boolean> => {
+    const handler = await rttSession.connect();
+    if (!handler) {
+      ui.showWarningMessage(vscode.l10n.t('RTT control block not found in scan range.'));
+      return false;
+    }
+    const state = handler.getState();
+    ui.showInformationMessage(
+      vscode.l10n.t('RTT connected ({0} up, {1} down buffers).', state.numBufUp, state.numBufDown)
+    );
+    return true;
+  };
+  const openTerminal = (): void => {
+    const interval = ui.getConfiguration('freeocd').get<number>('rtt.pollingInterval', 100);
+    rttSession.openTerminal(interval);
+  };
+
+  return {
+    async toggleAutoFlash(): Promise<void> {
+      const config = ui.getConfiguration('freeocd');
+      const current = config.get<boolean>('autoFlash.enabled', false);
+      const uri = current ? undefined : hexUriFromConfig();
+      if (!current && !uri) {
+        ui.showWarningMessage(vscode.l10n.t('Select a HEX file before enabling auto-flash.'));
+        return;
+      }
+      await config.update('autoFlash.enabled', !current, true);
+      await autoFlash.update(uri);
+      ui.showInformationMessage(uri
+        ? vscode.l10n.t('Auto-flash enabled for {0}', ui.asRelativePath(uri))
+        : vscode.l10n.t('Auto-flash disabled.'));
+      refreshFlasherTree();
+    },
+    async connectRtt(): Promise<void> {
+      try {
+        if (await connectRtt() && ui.getConfiguration('freeocd').get<boolean>('rtt.autoOpenTerminal', true)) {
+          openTerminal();
+        }
+      } catch (err) {
+        handleError(err);
+      }
+    },
+    async openRttTerminal(): Promise<void> {
+      try {
+        if (rttSession.isConnected() || await connectRtt()) {
+          openTerminal();
+        }
+      } catch (err) {
+        handleError(err);
+      }
+    }
+  };
+}
+
 export function registerCommands(
   context: vscode.ExtensionContext,
   deps: CommandDeps
@@ -61,6 +137,8 @@ export function registerCommands(
     }
     log.error(err as Error);
   }
+
+  const flashAndRtt = createFlashAndRttCommands(deps, handleError);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('freeocd.connectProbe', async () => {
@@ -238,70 +316,16 @@ export function registerCommands(
       }
     }),
 
-    vscode.commands.registerCommand('freeocd.toggleAutoFlash', async () => {
-      const config = vscode.workspace.getConfiguration('freeocd');
-      const current = config.get<boolean>('autoFlash.enabled', false);
-      await config.update('autoFlash.enabled', !current, true);
-      const uri = hexUriFromConfig();
-      if (!current && uri) {
-        await autoFlash.update(uri);
-        vscode.window.showInformationMessage(
-          vscode.l10n.t('Auto-flash enabled for {0}', vscode.workspace.asRelativePath(uri))
-        );
-      } else {
-        await autoFlash.update(undefined);
-        vscode.window.showInformationMessage(vscode.l10n.t('Auto-flash disabled.'));
-      }
-      deps.refreshFlasherTree();
-    }),
+    vscode.commands.registerCommand('freeocd.toggleAutoFlash', flashAndRtt.toggleAutoFlash),
 
-    vscode.commands.registerCommand('freeocd.connectRtt', async () => {
-      try {
-        const handler = await rttSession.connect();
-        if (!handler) {
-          vscode.window.showWarningMessage(
-            vscode.l10n.t('RTT control block not found in scan range.')
-          );
-          return;
-        }
-        const state = handler.getState();
-        vscode.window.showInformationMessage(
-          vscode.l10n.t(
-            'RTT connected ({0} up, {1} down buffers).',
-            state.numBufUp,
-            state.numBufDown
-          )
-        );
-        const config = vscode.workspace.getConfiguration('freeocd');
-        if (config.get<boolean>('rtt.autoOpenTerminal', true)) {
-          await vscode.commands.executeCommand('freeocd.openRttTerminal');
-        }
-      } catch (err) {
-        handleError(err);
-      }
-    }),
+    vscode.commands.registerCommand('freeocd.connectRtt', flashAndRtt.connectRtt),
 
     vscode.commands.registerCommand('freeocd.disconnectRtt', async () => {
       await rttSession.teardown('user requested disconnect');
       vscode.window.showInformationMessage(vscode.l10n.t('RTT disconnected.'));
     }),
 
-    vscode.commands.registerCommand('freeocd.openRttTerminal', async () => {
-      try {
-        if (!rttSession.isConnected()) {
-          await vscode.commands.executeCommand('freeocd.connectRtt');
-        }
-        if (!rttSession.isConnected()) {
-          return;
-        }
-        const interval = vscode.workspace
-          .getConfiguration('freeocd')
-          .get<number>('rtt.pollingInterval', 100);
-        rttSession.openTerminal(interval);
-      } catch (err) {
-        handleError(err);
-      }
-    }),
+    vscode.commands.registerCommand('freeocd.openRttTerminal', flashAndRtt.openRttTerminal),
 
     vscode.commands.registerCommand('freeocd.setupMcp', async () => {
       const payload = buildMcpConfigPayload(deps.mcpPaths);
