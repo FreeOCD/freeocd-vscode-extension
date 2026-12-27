@@ -4,7 +4,7 @@
   "description": "%description%",
   "version": "0.0.4",
   "engines": {
-    "vscode": "^1.102.0"
+    "vscode": "^1.123.0"
   },
   "license": "BSD-3-Clause",
   "repository": {
@@ -458,8 +458,8 @@
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
-    "@types/node": "^22.20.8",
-    "@types/vscode": "1.102.0",
+    "@types/node": "^24.19.5",
+    "@types/vscode": "1.120.0",
     "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",
