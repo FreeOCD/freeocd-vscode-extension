@@ -14,10 +14,10 @@ appropriate.
 FreeOCD talks to physical hardware over USB HID and exposes an MCP server
 that AI agents can drive. The most relevant threats we think about are:
 
-- **Malicious or corrupt `.hex`** — The Intel HEX parser validates record
-  checksums, rejects oversized records, and never interprets record types
-  outside the standard set. It still executes a write against the target
-  memory — users must only flash firmware they trust.
+- **Malicious or corrupt `.hex`** — The Intel HEX parser checks record
+  syntax, byte counts, and checksums. It rejects content after an EOF
+  record and data extending beyond the 32-bit address space. These checks
+  do not authenticate firmware — only flash firmware you trust.
 - **Malicious target JSON** — Target JSON can move flash / SRAM pointers.
   We validate via a Zod schema plus the CI `validate-targets.js` script,
   and persist user-defined targets under `context.storageUri/targets/**`
@@ -31,11 +31,13 @@ that AI agents can drive. The most relevant threats we think about are:
   network surface.
 - **Untrusted workspace** — The extension declares
   `"capabilities.untrustedWorkspaces": { "supported": false }` so VS Code
-  blocks activation in an untrusted workspace.
+  blocks activation in an untrusted workspace. Full activation, including
+  flash, RTT and MCP, requires an open folder or workspace in VS Code 1.102+.
 - **Native binding supply chain** — `node-hid` prebuilt binaries are
-  delivered via npm. CI verifies the native binding loads on every matrix
-  leg. VSCE's secret scanning (shipped with VS Code 1.101+) refuses to
-  package anything containing API keys or `.env` files.
+  delivered via npm. CI loads the binding from the checkout on native
+  matrix legs and validates the packaged layout and binding architecture
+  for all targets. The layout check does not load the packaged binding.
+  VSCE also applies its packaging checks for sensitive files.
 
 ## Hardening guidance for contributors
 

@@ -22,14 +22,15 @@ import { loadDapjs } from '../common/dapjs-loader';
 import type { OperationLock } from '../common/operation-lock';
 import type { StateManager } from '../common/state-manager';
 import type { RttState } from '../common/types';
-import type { ConnectionManager } from '../connection/connection-manager';
+import type { ConnectionManager, Dap } from '../connection/connection-manager';
+import type { CmsisDapProxy, CortexMProcessor } from '../dap/dapjs-types';
 import type { TargetManager } from '../target/target-manager';
 import type { RttHandler } from './rtt-handler';
 import { RttTerminal } from './rtt-terminal';
 
 export interface RttSessionDeps {
-  connection: ConnectionManager;
-  targets: TargetManager;
+  connection: Pick<ConnectionManager, 'isConnected'> & { getDap(): Pick<Dap, 'proxy'> };
+  targets: Pick<TargetManager, 'getCurrent'>;
   operationLock: OperationLock;
   stateManager: StateManager;
   /** Invoked whenever the session state changes (connect / teardown). */
@@ -42,7 +43,10 @@ export class RttSession {
   private handler: RttHandler | undefined;
   private terminal: RttTerminal | undefined;
 
-  constructor(private readonly deps: RttSessionDeps) {}
+  constructor(
+    private readonly deps: RttSessionDeps,
+    private readonly createProcessor = (proxy: CmsisDapProxy) => new (loadDapjs().CortexM)(proxy)
+  ) {}
 
   public getHandler(): RttHandler | undefined {
     return this.handler;
@@ -96,16 +100,22 @@ export class RttSession {
     }
 
     let lockOwned = true;
+    let processor: CortexMProcessor | undefined;
+    let resumeOnFailure = false;
     try {
       const config = vscode.workspace.getConfiguration('freeocd');
       const { RttHandler } = await import('./rtt-handler');
-      const dapjs = loadDapjs();
-      const processor = new dapjs.CortexM(connection.getDap().proxy);
+      processor = this.createProcessor(connection.getDap().proxy);
 
       log.info('RTT: issuing soft reset + halt to clean up target state...');
       try {
+        const wasHalted = await processor.isHalted().catch((err: unknown) => {
+          log.warn(`RTT could not read the pre-scan run state: ${(err as Error).message}`);
+          return false;
+        });
         await processor.softReset();
         await new Promise((r) => setTimeout(r, 1000));
+        resumeOnFailure = !wasHalted;
         await processor.halt();
       } catch (err) {
         // Non-fatal: some targets (already-halted, locked, or in a
@@ -129,6 +139,7 @@ export class RttSession {
 
       try {
         await processor.resume();
+        resumeOnFailure = false;
       } catch (err) {
         log.warn(`RTT resume warning: ${(err as Error).message}`);
       }
@@ -144,6 +155,13 @@ export class RttSession {
       return handler;
     } finally {
       if (lockOwned) {
+        if (processor && resumeOnFailure) {
+          try {
+            await processor.resume();
+          } catch (err) {
+            log.warn(`RTT failed to restore the core after an unsuccessful scan: ${(err as Error).message}`);
+          }
+        }
         operationLock.release('RTT');
       }
     }
