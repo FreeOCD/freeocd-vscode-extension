@@ -32,7 +32,7 @@ jobs:
           cache: npm
       - name: Install deps
         run: npm ci
-      - name: ESLint
+      - name: Oxlint
         run: npm run lint
       - name: TypeScript typecheck (TypeScript 7)
         run: npm run typecheck

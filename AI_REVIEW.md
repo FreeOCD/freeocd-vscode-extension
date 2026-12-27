@@ -161,9 +161,9 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | RDO-01 | High | TypeScript strict mode | `"strict": true` in `tsconfig.json` (implies `noImplicitAny`, `strictNullChecks`, etc.). | `tsconfig.json` | 🤖 Verify `strict: true` flag | |
 | RDO-02 | Medium | Module decomposition | Single-responsibility modules: `transport/` vs `dap/` vs `flasher/` vs `target/` vs `rtt/` vs `mcp/` vs `ui/`. No circular imports. | `src/` directory | 🤖 Analyse import graph; detect circular dependencies | |
 | RDO-03 | Medium | JSDoc on exports | Every exported symbol has JSDoc. Internal helpers have at least a brief comment. Comments explain *why*, not *what*. | All `src/**/*.ts` | 🤖 Grep for exported functions without JSDoc | |
-| RDO-04 | Medium | ESLint rules | `curly`, `eqeqeq`, `prefer-const`, `no-throw-literal`, naming conventions, `no-unused-vars`. `npm run lint` passes with zero warnings. | `eslint.config.js` | Run `npm run lint` | |
+| RDO-04 | Medium | Oxlint rules | `curly`, `eqeqeq`, `no-throw-literal`, `no-unused-vars`. `npm run lint` passes with zero warnings. | `.oxlintrc.json` | Run `npm run lint` | |
 | RDO-05 | Medium | Constants centralisation | Timeouts, USB usage page, DAP opcodes, retry counts, and buffer caps defined as named constants (not magic numbers in business logic). | `src/common/types.ts`, domain modules | 🤖 Grep for numeric literals used as timeouts or limits not declared as named constants | |
-| RDO-06 | Low | Naming conventions | PascalCase: types / classes / interfaces. camelCase: variables / functions. UPPER_SNAKE_CASE: constants. `_` prefix: private / unused. | All `src/**/*.ts` | 🤖 Run ESLint `@typescript-eslint/naming-convention` rule | |
+| RDO-06 | Low | Naming conventions | PascalCase: types / classes / interfaces. camelCase: variables / functions. UPPER_SNAKE_CASE: constants. `_` prefix: private / unused. | All `src/**/*.ts` | Review names manually | |
 | RDO-07 | Low | Module size monitoring | Flag modules exceeding ~500 lines for potential splitting, unless justified in a module-level comment. | `src/extension.ts`, `src/target/nordic-handler.ts`, `src/mcp/tool-handlers.ts` | 🤖 Count lines per module | |
 | RDO-08 | Low | Structured logging | All `LogOutputChannel` messages prefixed with `[CATEGORY]` tags (e.g. `[FLASH]`, `[DAP]`, `[RTT]`, `[MCP]`) for machine parsing. | `src/common/logger.ts`, call sites | 🤖 Grep for log calls without `[TAG]` prefix | |
 | RDO-09 | Low | Dead code | No unused imports, functions, or variables. Unused parameters prefixed with `_`. | All `src/**/*.ts` | 🤖 Run `npm run lint` | |
@@ -249,7 +249,7 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 |----|----------|-------|---------|-----------|--------------|--------|
 | TYP-01 | High | Strict mode | `strict: true` in `tsconfig.json` (implies `noImplicitAny`, `strictNullChecks`, etc.). | `tsconfig.json` | 🤖 Verify `strict: true` | |
 | TYP-02 | High | MCP input schemas | Zod schemas cover every MCP tool input. Bounds and enums match business rules. `.strict()` applied where possible. | `src/mcp/tools/` | 🤖 Verify all `server.tool()` calls use Zod schemas | |
-| TYP-03 | High | No `any` in `src/` | No `any` in `src/` (audited via ESLint). | All `src/**/*.ts`, `eslint.config.js` | 🤖 Run ESLint with `no-explicit-any` | |
+| TYP-03 | High | No `any` in `src/` | No explicit `any` in `src/`. | All `src/**/*.ts` | 🤖 Run `npm run lint -- -W typescript/no-explicit-any` | |
 | TYP-04 | Medium | DAPjs narrow interop casts | DAPjs interop uses narrow `as { method(): ... }` casts instead of `as any`. | `src/common/dapjs-loader.ts`, `src/dap/**` | 🤖 Grep for `as any` in DAPjs interop | |
 | TYP-05 | Medium | Target JSON runtime validation | Target JSON is validated against the Zod schema (`target-schema.ts`) at load time. Invalid configs rejected with a precise error. | `src/target/target-schema.ts`, `src/target/target-manager.ts` | Review load logic; verify error reporting on invalid target | |
 | TYP-06 | Medium | Explicit return types | All exported async functions have explicit return-type annotations. | All `src/**/*.ts` | 🤖 Grep for exported `async function` without `: Promise<` return type | |
@@ -352,4 +352,3 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | Date       | Version | Changes                                                                                |
 |------------|---------|----------------------------------------------------------------------------------------|
 | 2026-04-18 | 0.0.1   | Initial checklist for the 0.0.1 release.                                                |
-

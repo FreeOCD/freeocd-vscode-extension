@@ -10,6 +10,7 @@ on:
       - '.github/workflows/release.yml'
       - '.github/scripts/**'
       - '.github/publish-tools/**'
+      - '.oxlintrc.json'
       - '.vscodeignore*'
       - 'package.json'
       - 'package-lock.json'
@@ -94,7 +95,7 @@ jobs:
         run: npm ci
       - name: Build DAPjs
         run: npm run build:dapjs
-      - name: ESLint
+      - name: Oxlint
         run: npm run lint
       - name: TypeScript typecheck (TypeScript 7)
         run: npm run typecheck

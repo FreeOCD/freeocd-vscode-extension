@@ -23,7 +23,7 @@ node_modules/**
 .github/**
 tsconfig.json
 webpack.config.js
-eslint.config.*
+.oxlintrc.json
 package-lock.json
 .DS_Store
 .gitignore

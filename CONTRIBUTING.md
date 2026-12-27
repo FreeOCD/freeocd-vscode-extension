@@ -41,7 +41,7 @@ Useful scripts:
 
 | Command                   | What it does                                           |
 |---------------------------|--------------------------------------------------------|
-| `npm run lint`            | ESLint over `src/`                                     |
+| `npm run lint`            | Oxlint over `src/`                                     |
 | `npm run lint:targets`    | Validate every target JSON under `vendor/freeocd-web/public/targets/**` |
 | `npm run typecheck`       | Full TypeScript typecheck (TypeScript 7, same as CI)   |
 | `npm run compile`         | Production webpack build (→ `out/`)                    |
