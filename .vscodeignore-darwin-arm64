@@ -12,6 +12,7 @@ node_modules/**
 !node_modules/node-hid/package.json
 !node_modules/node-hid/nodehid.js
 !node_modules/node-hid/binding-options.js
+!node_modules/node-hid/report-descriptor.js
 !node_modules/node-hid/prebuilds/HID-darwin-arm64/**
 !node_modules/pkg-prebuilds/package.json
 !node_modules/pkg-prebuilds/bindings.js

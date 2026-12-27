@@ -15,7 +15,7 @@ mkdirSync(extensionsDir, { recursive: true });
 
 // Pinned so test runs are reproducible and the CI download cache key is
 // stable. Must satisfy engines.vscode in package.json (checked below).
-export const VSCODE_TEST_VERSION = '1.147.0';
+export const VSCODE_TEST_VERSION = '1.151.1';
 
 const { engines } = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8'));
 const [min, pin] = [engines.vscode.replace(/^\^/, ''), VSCODE_TEST_VERSION].map((v) => v.split('.').map(Number));

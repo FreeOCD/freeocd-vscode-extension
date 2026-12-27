@@ -41,7 +41,7 @@ class ValidateVsixTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build(self, target, version="1.2.3", binaries=None, skip=(), manifest_version=None):
+    def build(self, target, version="1.2.3", binaries=None, skip=(), manifest_version=None, empty=()):
         _, fmt, machine = TARGETS[target]
         if binaries is None:
             binaries = {member: native(fmt, machine) for member in expected_prebuilds(target)}
@@ -54,7 +54,7 @@ class ValidateVsixTest(unittest.TestCase):
                               Version="{manifest_version or version}" TargetPlatform="{target}" />
                   </Metadata>
                 </PackageManifest>""")
-            files = {member: b"x" for member in REQUIRED if member not in skip}
+            files = {member: b"" if member in empty else b"x" for member in REQUIRED if member not in skip}
             files["extension/out/extension.js"] = b"x"
             files["extension/out/targets/index.json"] = json.dumps({"targets": ["nordic/nrf54/nrf54l15"]})
             files["extension/out/targets/nordic/nrf54/nrf54l15.json"] = b"{}"
@@ -87,9 +87,15 @@ class ValidateVsixTest(unittest.TestCase):
 
     def test_rejects_missing_hid_loader(self):
         for member in ("extension/node_modules/node-hid/binding-options.js",
+                       "extension/node_modules/node-hid/report-descriptor.js",
                        "extension/node_modules/pkg-prebuilds/lib/prebuild.js"):
             with self.subTest(member=member), self.assertRaisesRegex(ValueError, f"missing archive member: {member}"):
                 validate(self.build("linux-x64", skip={member}), "1.2.3")
+
+    def test_rejects_empty_hid_report_descriptor(self):
+        member = "extension/node_modules/node-hid/report-descriptor.js"
+        with self.assertRaisesRegex(ValueError, f"empty archive member: {member}"):
+            validate(self.build("linux-x64", empty={member}), "1.2.3")
 
     def test_rejects_missing_mcu_definition(self):
         member = "extension/out/targets/nordic/nrf54/nrf54l15.json"

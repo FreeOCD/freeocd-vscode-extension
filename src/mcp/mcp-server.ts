@@ -400,11 +400,6 @@ process.on('unhandledRejection', (reason) => {
   process.exit(1);
 });
 
-main().catch((err) => {
-  console.error('[freeocd-mcp] Fatal error:', err);
-  process.exit(1);
-});
-
 // ============================================================================
 // Helpers
 // ============================================================================
@@ -680,3 +675,8 @@ async function forwardRequest(tool: string, args: unknown): Promise<unknown> {
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+main().catch((err) => {
+  console.error('[freeocd-mcp] Fatal error:', err);
+  process.exit(1);
+});

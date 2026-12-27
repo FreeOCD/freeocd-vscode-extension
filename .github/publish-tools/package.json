@@ -4,6 +4,6 @@
   "description": "Locked toolchain used by the release workflow to package and publish VSIX files.",
   "dependencies": {
     "@vscode/vsce": "4.1.1",
-    "ovsx": "1.4.0"
+    "ovsx": "1.5.0"
   }
 }
