@@ -2,161 +2,116 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  * SPDX-FileCopyrightText: Copyright (c) 2026, FreeOCD. All Rights Reserved.
- *
- * CI-side target JSON validator. Walks `vendor/freeocd-web/public/targets/**`,
- * parses each MCU `.json`, and checks it against the FreeOCD target schema.
- * Exits non-zero on any validation failure so `npm run lint:targets` can be
- * wired up as a GitHub Actions step.
- *
- * The canonical target tree lives in the `freeocd-web` sister project and is
- * vendored in as a git submodule. Top-level `index.json` and
- * `probe-filters.json` are not target definitions and are skipped here;
- * `freeocd-web`'s own `scripts/validate-json.js` is the authoritative
- * validator for those.
  */
 
-'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { targetDefinitionSchema, TARGET_ID_PATTERN } = require('../src/target/target-schema.ts');
 
-const fs = require('fs');
-const path = require('path');
-
-const HEX_RE = /^0x[0-9a-fA-F]+$/;
-
-function fail(file, message) {
-  process.stderr.write(`[validate-targets] FAIL ${file}: ${message}\n`);
-  process.exitCode = 1;
-}
-
-function validateMemoryRegion(file, name, region) {
-  if (!region || typeof region !== 'object') {
-    return fail(file, `${name}: expected object, got ${typeof region}`);
-  }
-  if (!HEX_RE.test(region.address)) {
-    return fail(file, `${name}.address must be a hex string, got ${region.address}`);
-  }
-  for (const key of ['size', 'workAreaSize', 'pageSize']) {
-    if (region[key] !== undefined && !HEX_RE.test(region[key])) {
-      fail(file, `${name}.${key} must be a hex string, got ${region[key]}`);
-    }
-  }
-}
-
-function validateTarget(file, data) {
-  for (const required of ['id', 'name', 'platform', 'cpu', 'cputapid', 'flashController', 'flash', 'sram', 'capabilities']) {
-    if (!(required in data)) {
-      return fail(file, `missing required field: ${required}`);
-    }
-  }
-  if (!HEX_RE.test(data.cputapid)) {
-    fail(file, `cputapid must be a hex string`);
-  }
-  if (data.ctrlAp) {
-    if (typeof data.ctrlAp.num !== 'number') {
-      fail(file, `ctrlAp.num must be a number`);
-    }
-    if (!HEX_RE.test(data.ctrlAp.idr)) {
-      fail(file, `ctrlAp.idr must be a hex string`);
-    }
-  }
-  if (data.accessPort) {
-    if (!['mem-ap', 'ctrl-ap', 'apb-ap'].includes(data.accessPort.type)) {
-      fail(file, `accessPort.type must be one of mem-ap / ctrl-ap / apb-ap`);
-    }
-  }
-  if (!data.flashController || typeof data.flashController !== 'object') {
-    fail(file, `flashController must be an object`);
-  } else {
-    if (typeof data.flashController.type !== 'string') {
-      fail(file, `flashController.type must be a string`);
-    }
-    if (!HEX_RE.test(data.flashController.base)) {
-      fail(file, `flashController.base must be a hex string`);
-    }
-    for (const [k, reg] of Object.entries(data.flashController.registers ?? {})) {
-      if (!reg || !HEX_RE.test(reg.offset)) {
-        fail(file, `flashController.registers.${k}.offset must be a hex string`);
-      }
-      if (reg.enableValue !== undefined && !HEX_RE.test(reg.enableValue)) {
-        fail(file, `flashController.registers.${k}.enableValue must be a hex string`);
-      }
-    }
-  }
-  validateMemoryRegion(file, 'flash', data.flash);
-  validateMemoryRegion(file, 'sram', data.sram);
-  if (!Array.isArray(data.capabilities) || data.capabilities.length === 0) {
-    fail(file, `capabilities must be a non-empty array`);
-  }
-  // Probe USB filters are managed centrally in
-  // vendor/freeocd-web/public/targets/probe-filters.json; target JSONs must
-  // not carry their own `usbFilters` field. This mirrors the rule enforced
-  // by freeocd-web's own `scripts/validate-json.js`.
-  if (Object.prototype.hasOwnProperty.call(data, 'usbFilters')) {
-    fail(
-      file,
-      '`usbFilters` is no longer allowed in target definitions — add the ' +
-        'vendor ID to vendor/freeocd-web/public/targets/probe-filters.json instead'
-    );
-  }
-}
-
-// Top-level files under `public/targets/` that are not MCU target definitions
-// and must be skipped by this validator.
 const NON_TARGET_FILES = new Set(['index.json', 'probe-filters.json']);
 
-function walk(dir, root, out) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      walk(full, root, out);
-    } else if (entry.name.endsWith('.json')) {
-      const rel = path.relative(root, full);
-      // Skip non-target JSONs that live at the top level of the targets tree.
-      if (!rel.includes(path.sep) && NON_TARGET_FILES.has(entry.name)) {
-        continue;
+function validateTargets(root) {
+  const errors = [];
+  const fail = (file, message) => errors.push(`${file}: ${message}`);
+  const read = (file) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+    } catch (err) {
+      fail(file, err.message);
+      return undefined;
+    }
+  };
+  const targetIds = new Set();
+  const files = fs.readdirSync(root, { recursive: true, withFileTypes: true });
+  for (const entry of files) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) {
+      continue;
+    }
+    const file = path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+    if (NON_TARGET_FILES.has(file)) {
+      continue;
+    }
+    const raw = read(file);
+    if (raw === undefined) {
+      continue;
+    }
+    const result = targetDefinitionSchema.safeParse(raw);
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        fail(file, `${issue.path.join('.') || '(root)'}: ${issue.message}`);
       }
-      out.push(full);
+      continue;
+    }
+    const id = file.slice(0, -5);
+    if (result.data.id !== id) {
+      fail(file, `target id ${result.data.id} does not match its path (${id})`);
+      continue;
+    }
+    targetIds.add(id);
+  }
+
+  const indexFile = 'index.json';
+  const index = read(indexFile)?.targets;
+  if (!Array.isArray(index) || index.length === 0) {
+    fail(indexFile, 'targets must be a non-empty array');
+  } else {
+    const indexed = new Set();
+    for (const id of index) {
+      if (typeof id !== 'string' || !TARGET_ID_PATTERN.test(id)) {
+        fail(indexFile, `invalid target id: ${JSON.stringify(id)}`);
+      } else if (indexed.has(id)) {
+        fail(indexFile, `duplicate target id: ${id}`);
+      } else if (!targetIds.has(id)) {
+        fail(indexFile, `no valid target definition for ${id}`);
+      }
+      indexed.add(id);
     }
   }
+
+  const filterFile = 'probe-filters.json';
+  const vendorIds = read(filterFile)?.vendorIds;
+  if (!Array.isArray(vendorIds) || vendorIds.length === 0) {
+    fail(filterFile, 'vendorIds must be a non-empty array');
+  } else {
+    const seen = new Set();
+    for (const entry of vendorIds) {
+      const vid = entry?.vid;
+      if (typeof vid !== 'string' || !/^0x[0-9a-fA-F]{4}$/u.test(vid)) {
+        fail(filterFile, `invalid 16-bit VID: ${JSON.stringify(vid)}`);
+        continue;
+      }
+      const value = Number(vid);
+      if (seen.has(value)) {
+        fail(filterFile, `duplicate VID: ${vid}`);
+      }
+      seen.add(value);
+    }
+  }
+  return { errors, count: targetIds.size };
 }
 
 function main() {
-  const root = path.resolve(
-    __dirname,
-    '..',
-    'vendor',
-    'freeocd-web',
-    'public',
-    'targets'
-  );
+  const root = path.resolve(__dirname, '..', 'vendor', 'freeocd-web', 'public', 'targets');
   if (!fs.existsSync(root)) {
     process.stderr.write(
       `[validate-targets] directory not found: ${root}\n` +
         '[validate-targets] did you forget to run `git submodule update --init --recursive`?\n'
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
-  const files = [];
-  walk(root, root, files);
-  if (files.length === 0) {
-    process.stderr.write(`[validate-targets] no target JSON files found under ${root}\n`);
-    process.exit(1);
-  }
-  for (const file of files) {
-    let data;
-    try {
-      data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (err) {
-      fail(file, `JSON parse error: ${err.message}`);
-      continue;
+  const { errors, count } = validateTargets(root);
+  if (errors.length > 0) {
+    for (const error of errors) {
+      process.stderr.write(`[validate-targets] FAIL ${error}\n`);
     }
-    validateTarget(file, data);
-    process.stdout.write(`[validate-targets] OK ${path.relative(process.cwd(), file)}\n`);
+    process.exitCode = 1;
+    return;
   }
-  if (process.exitCode && process.exitCode !== 0) {
-    process.stderr.write(`[validate-targets] validation failures detected.\n`);
-  } else {
-    process.stdout.write(`[validate-targets] all ${files.length} target JSON files passed.\n`);
-  }
+  process.stdout.write(`[validate-targets] all ${count} target JSON files, index and probe filters passed.\n`);
 }
 
-main();
+module.exports = { validateTargets };
+if (require.main === module) {
+  main();
+}

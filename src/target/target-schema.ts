@@ -17,6 +17,8 @@
 
 import { z } from 'zod/v3';
 
+export const TARGET_ID_PATTERN = /^[a-z0-9_]+\/[a-z0-9_]+\/[a-z0-9_]+$/u;
+
 const hexString = z
   .string()
   .regex(/^0x[0-9a-fA-F]+$/u, 'Expected a hex string like "0x12345678".');
@@ -54,7 +56,7 @@ export const targetDefinitionSchema = z
     id: z
       .string()
       .regex(
-        /^[a-z0-9_]+\/[a-z0-9_]+\/[a-z0-9_]+$/u,
+        TARGET_ID_PATTERN,
         'Target id must be "<namespace>/<family>/<name>" (exactly three path segments, lowercase snake_case).'
       ),
     name: z.string().min(1),
@@ -108,10 +110,21 @@ export const targetDefinitionSchema = z
 
 /** Compact JSON-Schema representation exposed via MCP Resources. */
 export function targetDefinitionJsonSchema(): Record<string, unknown> {
+  const memoryRegionSchema = {
+    type: 'object',
+    required: ['address'],
+    properties: {
+      address: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
+      size: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
+      pageSize: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
+      workAreaSize: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' }
+    }
+  };
   return {
     $schema: 'http://json-schema.org/draft-07/schema#',
     title: 'FreeOCD Target Definition',
     type: 'object',
+    propertyNames: { not: { const: 'usbFilters' } },
     required: [
       'id',
       'name',
@@ -124,15 +137,11 @@ export function targetDefinitionJsonSchema(): Record<string, unknown> {
       'capabilities'
     ],
     properties: {
-      // Keep this pattern in sync with the Zod `targetDefinitionSchema.id`
-      // above — exactly three lowercase snake_case path segments. Any change
-      // here must be mirrored in the runtime schema or AI agents will get
-      // inconsistent validation results between the published JSON Schema
-      // resource and the `validate_target_definition` MCP tool.
-      id: { type: 'string', pattern: '^[a-z0-9_]+/[a-z0-9_]+/[a-z0-9_]+$' },
-      name: { type: 'string' },
+      id: { type: 'string', pattern: TARGET_ID_PATTERN.source },
+      name: { type: 'string', minLength: 1 },
       platform: {
         type: 'string',
+        minLength: 1,
         examples: [
           'nordic',
           'stm32',
@@ -145,6 +154,7 @@ export function targetDefinitionJsonSchema(): Record<string, unknown> {
       },
       cpu: {
         type: 'string',
+        minLength: 1,
         examples: [
           'cortex-m0',
           'cortex-m0plus',
@@ -159,6 +169,7 @@ export function targetDefinitionJsonSchema(): Record<string, unknown> {
       cputapid: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
       ctrlAp: {
         type: 'object',
+        required: ['num', 'idr'],
         properties: {
           num: { type: 'integer', minimum: 0, maximum: 255 },
           idr: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' }
@@ -166,6 +177,7 @@ export function targetDefinitionJsonSchema(): Record<string, unknown> {
       },
       accessPort: {
         type: 'object',
+        required: ['type', 'num', 'idr'],
         properties: {
           type: { enum: ['mem-ap', 'ctrl-ap', 'apb-ap'] },
           num: { type: 'integer', minimum: 0, maximum: 255 },
@@ -194,25 +206,21 @@ export function targetDefinitionJsonSchema(): Record<string, unknown> {
           }
         }
       },
-      flash: {
+      eraseAllStatus: {
         type: 'object',
-        required: ['address'],
+        required: ['ready', 'readyToReset', 'busy', 'error'],
         properties: {
-          address: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
-          size: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
-          pageSize: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' }
+          ready: { type: 'integer' },
+          readyToReset: { type: 'integer' },
+          busy: { type: 'integer' },
+          error: { type: 'integer' }
         }
       },
-      sram: {
-        type: 'object',
-        required: ['address'],
-        properties: {
-          address: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' },
-          workAreaSize: { type: 'string', pattern: '^0x[0-9a-fA-F]+$' }
-        }
-      },
+      flash: memoryRegionSchema,
+      sram: memoryRegionSchema,
       capabilities: {
         type: 'array',
+        minItems: 1,
         items: {
           type: 'string',
           examples: ['flash', 'verify', 'recover', 'rtt', 'erase_page', 'mass_erase']

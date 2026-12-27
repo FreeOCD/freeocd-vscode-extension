@@ -9,9 +9,11 @@ const baseTestDataDir = join(
 );
 const userDataDir = join(baseTestDataDir, 'user-data');
 const extensionsDir = join(baseTestDataDir, 'extensions');
+const workspaceFolder = join(baseTestDataDir, 'workspace');
 
 mkdirSync(userDataDir, { recursive: true });
 mkdirSync(extensionsDir, { recursive: true });
+mkdirSync(workspaceFolder, { recursive: true });
 
 // Pinned so test runs are reproducible and the CI download cache key is
 // stable. Must satisfy engines.vscode in package.json (checked below).
@@ -28,7 +30,9 @@ export default defineConfig({
   files: 'out/test/**/*.test.js',
   version: VSCODE_TEST_VERSION,
   extensionDevelopmentPath: import.meta.dirname,
+  workspaceFolder,
   launchArgs: [
+    '--disable-workspace-trust',
     `--user-data-dir=${userDataDir}`,
     `--extensions-dir=${extensionsDir}`
   ],

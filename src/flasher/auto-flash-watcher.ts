@@ -17,11 +17,19 @@ export class AutoFlashWatcher {
   private watcher: vscode.FileSystemWatcher | undefined;
   private disposed = false;
   private currentUri: vscode.Uri | undefined;
+  private generation = 0;
 
-  constructor(private readonly flasher: Flasher) {}
+  constructor(
+    private readonly flasher: Pick<Flasher, 'flash'>,
+    private readonly confirmFlash = (message: string, yes: string, no: string) =>
+      vscode.window.showInformationMessage(message, yes, no),
+    private readonly createWatcher = (pattern: vscode.RelativePattern) =>
+      vscode.workspace.createFileSystemWatcher(pattern, false, false, true)
+  ) {}
 
   public dispose(): void {
     this.disposed = true;
+    this.generation++;
     this.watcher?.dispose();
     this.watcher = undefined;
   }
@@ -34,6 +42,7 @@ export class AutoFlashWatcher {
    * (Re)configure the watcher. Pass `undefined` to stop watching.
    */
   public async update(uri: vscode.Uri | undefined): Promise<void> {
+    this.generation++;
     this.watcher?.dispose();
     this.watcher = undefined;
     this.currentUri = uri;
@@ -48,19 +57,24 @@ export class AutoFlashWatcher {
       ? new vscode.RelativePattern(folder, vscode.workspace.asRelativePath(uri, false))
       : new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), basename(uri));
 
-    this.watcher = vscode.workspace.createFileSystemWatcher(pattern, false, false, true);
-    this.watcher.onDidChange(() => this.onChange(uri));
-    this.watcher.onDidCreate(() => this.onChange(uri));
+    const watcher = this.createWatcher(pattern);
+    this.watcher = watcher;
+    watcher.onDidChange(() => this.onChange(uri, watcher));
+    watcher.onDidCreate(() => this.onChange(uri, watcher));
     log.info(`Auto-flash watching ${uri.fsPath}`);
   }
 
-  private async onChange(uri: vscode.Uri): Promise<void> {
+  private async onChange(uri: vscode.Uri, watcher: vscode.FileSystemWatcher): Promise<void> {
+    if (this.watcher !== watcher) {
+      return;
+    }
+    const generation = ++this.generation;
     const config = vscode.workspace.getConfiguration('freeocd');
     const confirm = config.get<boolean>('autoFlash.confirmBeforeFlash', true);
     const verify = config.get<boolean>('flash.verifyAfterFlash', true);
 
     if (confirm) {
-      const choice = await vscode.window.showInformationMessage(
+      const choice = await this.confirmFlash(
         vscode.l10n.t('The file {0} has changed. Flash now?', basename(uri)),
         vscode.l10n.t('Yes'),
         vscode.l10n.t('No')
@@ -70,6 +84,9 @@ export class AutoFlashWatcher {
       }
     }
 
+    if (generation !== this.generation) {
+      return;
+    }
     try {
       await this.flasher.flash(uri, { verifyAfterFlash: verify });
     } catch (err) {
