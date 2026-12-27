@@ -136,7 +136,7 @@ export class RttHandler {
     return this.numBufUp + this.numBufDown;
   }
 
-  public async read(bufId: number = 0): Promise<Uint8Array> {
+  public async read(bufId: number = 0, maxBytes?: number): Promise<Uint8Array> {
     if (!this.initialized) {
       throw new Error('RTT not initialized.');
     }
@@ -147,26 +147,29 @@ export class RttHandler {
     buf.rdOff = await this.processor.readMem32(buf.bufAddr + 16);
     buf.wrOff = await this.processor.readMem32(buf.bufAddr + 12);
 
-    if (buf.wrOff > buf.rdOff) {
-      const data = await this.processor.readBytes(buf.pBuffer + buf.rdOff, buf.wrOff - buf.rdOff);
-      buf.rdOff = buf.wrOff;
-      await this.processor.writeMem32(buf.bufAddr + 16, buf.rdOff);
-      return data;
+    const available = buf.wrOff >= buf.rdOff
+      ? buf.wrOff - buf.rdOff
+      : buf.sizeOfBuffer - buf.rdOff + buf.wrOff;
+    const count = Math.min(available, maxBytes ?? available);
+    if (count === 0) {
+      return new Uint8Array(0);
     }
-    if (buf.wrOff < buf.rdOff) {
-      const data1 = await this.processor.readBytes(
-        buf.pBuffer + buf.rdOff,
-        buf.sizeOfBuffer - buf.rdOff
-      );
-      const data2 = await this.processor.readBytes(buf.pBuffer, buf.wrOff);
-      const out = new Uint8Array(data1.length + data2.length);
-      out.set(data1, 0);
-      out.set(data2, data1.length);
-      buf.rdOff = buf.wrOff;
-      await this.processor.writeMem32(buf.bufAddr + 16, buf.rdOff);
-      return out;
+    const firstCount = Math.min(count, buf.sizeOfBuffer - buf.rdOff);
+    const first = await this.processor.readBytes(buf.pBuffer + buf.rdOff, firstCount);
+    const remaining = count - firstCount;
+    const second = remaining > 0 ? await this.processor.readBytes(buf.pBuffer, remaining) : undefined;
+    if (first.length !== firstCount || (second && second.length !== remaining)) {
+      throw new Error('RTT read returned fewer bytes than requested.');
     }
-    return new Uint8Array(0);
+    buf.rdOff = (buf.rdOff + count) % buf.sizeOfBuffer;
+    await this.processor.writeMem32(buf.bufAddr + 16, buf.rdOff);
+    if (!second) {
+      return first;
+    }
+    const data = new Uint8Array(count);
+    data.set(first);
+    data.set(second, firstCount);
+    return data;
   }
 
   public async write(data: Uint8Array, bufId: number = 0): Promise<number> {
