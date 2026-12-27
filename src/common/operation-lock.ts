@@ -18,12 +18,9 @@
  * MCP — can race on the DAP transport and wedge `node-hid`.
  *
  * `OperationLock` centralises that gate:
- *   - A caller obtains the lock via `tryAcquire(op, owner)` before issuing
- *     DAP transfers, and releases it in a `finally` block.
- *   - Re-acquire attempts by the **same** operation type succeed silently
- *     (idempotent re-entry), so helpers inside a locked flow are free to
- *     call `tryAcquire` defensively.
- *   - Different operation types are rejected until the lock is released.
+ *   - A caller obtains an ownership token before issuing DAP transfers and
+ *     releases it in a `finally` block.
+ *   - All further acquisitions are rejected until that token is released.
  *
  * This is deliberately simpler than `Flasher.runExclusive()` (which only
  * covers the flasher): it is the authoritative gate across all entry
@@ -33,7 +30,7 @@
 import { EventEmitter } from 'events';
 import { FreeOcdError } from './errors';
 
-export type OperationType = 'FLASH' | 'VERIFY' | 'RECOVER' | 'RESET' | 'RTT';
+export type OperationType = 'FLASH' | 'VERIFY' | 'RECOVER' | 'RESET' | 'RTT' | 'DAP';
 
 export class OperationBusyError extends FreeOcdError {
   constructor(
@@ -58,26 +55,20 @@ export class OperationBusyError extends FreeOcdError {
  *    enabled/disabled state in the UI.
  */
 export class OperationLock extends EventEmitter {
-  private current: OperationType | null = null;
-  private owner: string | null = null;
+  private current: { operation: OperationType; owner: string; token: symbol } | null = null;
 
   /**
-   * Try to acquire the lock. Returns `true` on success (or when already
-   * held by the same operation type, so callers can defensively re-acquire
-   * inside a locked flow). Returns `false` if a different operation holds
-   * the lock.
+   * Try to acquire the lock. Returns an ownership token, or `undefined` if
+   * the lock is already held.
    */
-  public tryAcquire(operation: OperationType, owner: string): boolean {
-    if (this.current === null) {
-      this.current = operation;
-      this.owner = owner;
-      this.emit('changed', this.current);
-      return true;
+  public tryAcquire(operation: OperationType, owner: string): symbol | undefined {
+    if (this.current !== null) {
+      return undefined;
     }
-    if (this.current === operation) {
-      return true;
-    }
-    return false;
+    const token = Symbol();
+    this.current = { operation, owner, token };
+    this.emit('changed', operation);
+    return token;
   }
 
   /**
@@ -85,29 +76,19 @@ export class OperationLock extends EventEmitter {
    * at API boundaries where the caller does not want to handle the boolean
    * result (MCP tool handlers, VS Code commands).
    */
-  public acquireOrThrow(operation: OperationType, owner: string): void {
-    if (this.current === null) {
-      this.current = operation;
-      this.owner = owner;
-      this.emit('changed', this.current);
-      return;
+  public acquireOrThrow(operation: OperationType, owner: string): symbol {
+    if (this.current !== null) {
+      throw new OperationBusyError(operation, this.current.operation, this.current.owner);
     }
-    if (this.current === operation) {
-      return;
-    }
-    throw new OperationBusyError(operation, this.current, this.owner);
+    return this.tryAcquire(operation, owner)!;
   }
 
   /**
-   * Release the lock. A release request from an operation type that does
-   * not currently hold the lock is a no-op (returns `false`) so that
-   * best-effort cleanup code in `finally` blocks cannot corrupt the lock
-   * state if the prior `tryAcquire` failed.
+   * Release the lock only if the caller still holds the ownership token.
    */
-  public release(operation: OperationType): boolean {
-    if (this.current === operation) {
+  public release(token: symbol): boolean {
+    if (this.owns(token)) {
       this.current = null;
-      this.owner = null;
       this.emit('changed', null);
       return true;
     }
@@ -115,19 +96,19 @@ export class OperationLock extends EventEmitter {
   }
 
   public getCurrent(): OperationType | null {
-    return this.current;
+    return this.current?.operation ?? null;
   }
 
   public getOwner(): string | null {
-    return this.owner;
+    return this.current?.owner ?? null;
   }
 
   public isLocked(): boolean {
     return this.current !== null;
   }
 
-  public isLockedBy(operation: OperationType): boolean {
-    return this.current === operation;
+  public owns(token: symbol): boolean {
+    return this.current?.token === token;
   }
 
   /**
@@ -135,12 +116,11 @@ export class OperationLock extends EventEmitter {
    * holds the lock.
    */
   public isConflicting(operation: OperationType): boolean {
-    return this.current !== null && this.current !== operation;
+    return this.current !== null && this.current.operation !== operation;
   }
 
   public dispose(): void {
     this.removeAllListeners();
     this.current = null;
-    this.owner = null;
   }
 }

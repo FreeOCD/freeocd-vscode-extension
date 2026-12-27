@@ -20,44 +20,45 @@ suite('OperationLock', () => {
 
   test('tryAcquire succeeds when idle', () => {
     const lock = new OperationLock();
-    assert.strictEqual(lock.tryAcquire('FLASH', 'test'), true);
+    assert.equal(typeof lock.tryAcquire('FLASH', 'test'), 'symbol');
     assert.strictEqual(lock.getCurrent(), 'FLASH');
     assert.strictEqual(lock.getOwner(), 'test');
     assert.strictEqual(lock.isLocked(), true);
   });
 
-  test('tryAcquire is idempotent for the same op type', () => {
+  test('tryAcquire rejects another acquisition of the same op type', () => {
     const lock = new OperationLock();
-    assert.strictEqual(lock.tryAcquire('FLASH', 'first'), true);
-    assert.strictEqual(lock.tryAcquire('FLASH', 'second'), true);
-    // Owner is preserved from the first successful acquire so the lock
-    // tells us who originally took it, not who last asked for it.
+    assert.ok(lock.tryAcquire('FLASH', 'first'));
+    assert.strictEqual(lock.tryAcquire('FLASH', 'second'), undefined);
     assert.strictEqual(lock.getOwner(), 'first');
   });
 
   test('tryAcquire rejects a conflicting op type', () => {
     const lock = new OperationLock();
-    assert.strictEqual(lock.tryAcquire('FLASH', 'flash'), true);
-    assert.strictEqual(lock.tryAcquire('RTT', 'rtt'), false);
+    assert.ok(lock.tryAcquire('FLASH', 'flash'));
+    assert.strictEqual(lock.tryAcquire('RTT', 'rtt'), undefined);
     assert.strictEqual(lock.getCurrent(), 'FLASH');
   });
 
   test('release clears the holder', () => {
     const lock = new OperationLock();
-    lock.tryAcquire('RECOVER', 'test');
-    assert.strictEqual(lock.release('RECOVER'), true);
+    const token = lock.tryAcquire('RECOVER', 'test');
+    assert.ok(token);
+    assert.strictEqual(lock.release(token), true);
     assert.strictEqual(lock.isLocked(), false);
     assert.strictEqual(lock.getCurrent(), null);
     assert.strictEqual(lock.getOwner(), null);
   });
 
-  test('release from a non-holder is a no-op', () => {
+  test('release from a foreign or stale holder is a no-op', () => {
     const lock = new OperationLock();
-    lock.tryAcquire('FLASH', 'test');
-    // A stale `finally` block tries to release a lock that a prior
-    // failed `tryAcquire` never actually obtained. This must not break
-    // the lock.
-    assert.strictEqual(lock.release('RTT'), false);
+    const stale = lock.acquireOrThrow('FLASH', 'first');
+    assert.strictEqual(lock.release(stale), true);
+    const token = lock.acquireOrThrow('FLASH', 'second');
+    const foreign = new OperationLock().acquireOrThrow('FLASH', 'second');
+    assert.strictEqual(lock.release(foreign), false);
+    assert.strictEqual(lock.release(stale), false);
+    assert.strictEqual(lock.owns(token), true);
     assert.strictEqual(lock.getCurrent(), 'FLASH');
   });
 
@@ -79,11 +80,9 @@ suite('OperationLock', () => {
     const events: (OperationType | null)[] = [];
     lock.on('changed', (op) => events.push(op));
 
-    lock.tryAcquire('FLASH', 'test');
-    // Idempotent re-acquire by the same op must NOT emit again — the
-    // lock state did not actually change.
-    lock.tryAcquire('FLASH', 'test-again');
-    lock.release('FLASH');
+    const token = lock.acquireOrThrow('FLASH', 'test');
+    assert.strictEqual(lock.tryAcquire('FLASH', 'test-again'), undefined);
+    lock.release(token);
 
     assert.deepStrictEqual(events, ['FLASH', null]);
   });

@@ -70,6 +70,8 @@ export class StateManager extends EventEmitter {
   private processor: HealthCheckable | null = null;
 
   private pollHandle: ReturnType<typeof setTimeout> | undefined;
+  private pollGeneration = 0;
+  private pollInFlight = false;
   private isPolling = false;
   private isExternalOperationInProgress = false;
   private pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
@@ -106,6 +108,9 @@ export class StateManager extends EventEmitter {
    * corresponding event.
    */
   public attachProcessor(processor: HealthCheckable | null): void {
+    if (processor !== this.processor) {
+      this.pollGeneration++;
+    }
     this.processor = processor;
     this.setRttConnected(processor !== null);
   }
@@ -152,6 +157,7 @@ export class StateManager extends EventEmitter {
   }
 
   public stopPolling(): void {
+    this.pollGeneration++;
     this.isPolling = false;
     if (this.pollHandle !== undefined) {
       clearTimeout(this.pollHandle);
@@ -168,10 +174,11 @@ export class StateManager extends EventEmitter {
   }
 
   private schedule(): void {
-    if (!this.isPolling || this.destroyed) {
+    if (!this.isPolling || this.destroyed || this.pollInFlight || this.pollHandle !== undefined) {
       return;
     }
     this.pollHandle = setTimeout(() => {
+      this.pollHandle = undefined;
       void this.tick();
     }, this.pollIntervalMs);
     // Don't let our poll timer pin the event loop alive; in tests / CLI
@@ -192,15 +199,21 @@ export class StateManager extends EventEmitter {
       this.schedule();
       return;
     }
+    this.pollInFlight = true;
+    const generation = this.pollGeneration;
     try {
-      await this.checkDeviceState();
+      await this.checkDeviceState(generation);
     } catch (err) {
-      this.handleError(err as Error);
+      if (generation === this.pollGeneration) {
+        this.handleError(err as Error);
+      }
+    } finally {
+      this.pollInFlight = false;
+      this.schedule();
     }
-    this.schedule();
   }
 
-  private async checkDeviceState(): Promise<void> {
+  private async checkDeviceState(generation: number): Promise<void> {
     if (!this.processor) {
       if (this.isDeviceConnected) {
         this.setDeviceConnected(false);
@@ -212,11 +225,11 @@ export class StateManager extends EventEmitter {
       // throw if the probe / target has gone away. That's exactly the
       // signal we want for the health check.
       await this.processor.getState();
-      if (!this.isDeviceConnected) {
+      if (generation === this.pollGeneration && !this.isDeviceConnected) {
         this.setDeviceConnected(true);
       }
     } catch (err) {
-      if (this.isDeviceConnected) {
+      if (generation === this.pollGeneration && this.isDeviceConnected) {
         this.handleError(
           new Error(`Device connection lost: ${(err as Error).message}`)
         );

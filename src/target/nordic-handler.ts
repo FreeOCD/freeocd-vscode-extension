@@ -31,7 +31,7 @@ import {
   AP_DRW,
   CSW_VALUE
 } from '../dap/dap-operations';
-import { CancelledError, FreeOcdError } from '../common/errors';
+import { CancelledError, DapTransferError, FreeOcdError } from '../common/errors';
 import { log } from '../common/logger';
 import type { TargetDefinition } from '../common/types';
 import type { DapAdi } from '../dap/dapjs-types';
@@ -72,14 +72,13 @@ export class NordicHandler extends PlatformHandler {
 
     const idr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
     if (idr === undefined) {
-      log.warn('Could not read CTRL-AP IDR; attempting mass erase anyway...');
-    } else {
-      log.info(`CTRL-AP IDR: 0x${idr.toString(16).toUpperCase()}`);
-      if (idr !== this.ctrlApIdr) {
-        log.warn(
-          `Unexpected CTRL-AP IDR (expected 0x${this.ctrlApIdr.toString(16).toUpperCase()})`
-        );
-      }
+      throw new DapTransferError('Could not read CTRL-AP IDR; mass erase aborted.');
+    }
+    if (idr !== this.ctrlApIdr) {
+      throw new FreeOcdError(
+        `Unexpected CTRL-AP IDR 0x${idr.toString(16)} (expected 0x${this.ctrlApIdr.toString(16)}); mass erase aborted.`,
+        'RECOVER_FAILED'
+      );
     }
 
     throwIfCancelled(token);
@@ -143,13 +142,33 @@ export class NordicHandler extends PlatformHandler {
   ): Promise<void> {
     log.info(`Flashing ${firmware.length} bytes starting at 0x${startAddress.toString(16)}...`);
 
+    const paddedSize = Math.ceil(firmware.length / 4) * 4;
+    const flashBase = Number(this.target.flash.address);
+    const addressSpaceEnd = 0x100000000;
+    let flashEnd = addressSpaceEnd;
+    if (this.target.flash.size !== undefined) {
+      const flashSize = Number(this.target.flash.size);
+      flashEnd = flashBase + flashSize;
+      if (!Number.isSafeInteger(flashSize) || flashSize <= 0 || flashEnd > addressSpaceEnd) {
+        throw new FreeOcdError('Target has invalid flash bounds.', 'INVALID_TARGET');
+      }
+    }
+    if (!Number.isSafeInteger(flashBase) || flashBase < 0 || flashBase >= addressSpaceEnd) {
+      throw new FreeOcdError('Target has an invalid flash base address.', 'INVALID_TARGET');
+    }
+    if (!Number.isSafeInteger(startAddress) || startAddress % 4 !== 0) {
+      throw new FreeOcdError('Firmware start address must be 4-byte aligned.', 'INVALID_FIRMWARE');
+    }
+    if (paddedSize === 0 || startAddress < flashBase || startAddress + paddedSize > flashEnd) {
+      throw new FreeOcdError('Firmware including word padding is empty or outside target flash.', 'INVALID_FIRMWARE');
+    }
+
     const proxy = getProxy(dap);
     const transport = getTransport(proxy);
     if (!transport) {
       throw new FreeOcdError('Could not find transport object in proxy.', 'NO_TRANSPORT');
     }
 
-    const paddedSize = Math.ceil(firmware.length / 4) * 4;
     const padded = new Uint8Array(paddedSize);
     padded.fill(0xff);
     padded.set(firmware);
@@ -207,7 +226,10 @@ export class NordicHandler extends PlatformHandler {
     if (flushWords > 0) {
       const tailAddr = startAddress + (totalWords - flushWords) * 4;
       try {
-        await dap.readBlock(tailAddr, flushWords);
+        const tail = await dap.readBlock(tailAddr, flushWords);
+        if (tail.length !== flushWords) {
+          throw new DapTransferError(`Flash flush expected ${flushWords} words, received ${tail.length}.`);
+        }
       } catch (err) {
         // The multi-word block read can fail to assemble its
         // `DAP_TRANSFER_BLOCK` packet even when a plain single MEM-AP read
@@ -223,9 +245,8 @@ export class NordicHandler extends PlatformHandler {
         try {
           await dap.readMem32(lastWordAddr);
         } catch (retryErr) {
-          log.warn(
-            `Flash flush single-word read-back also failed at ` +
-              `0x${lastWordAddr.toString(16)}: ${(retryErr as Error).message}`
+          throw new DapTransferError(
+            `Flash commit could not be confirmed at 0x${lastWordAddr.toString(16)}: ${(retryErr as Error).message}`
           );
         }
       }
@@ -258,6 +279,11 @@ export class NordicHandler extends PlatformHandler {
       const chunkCount = Math.min(CHUNK_WORDS, verifyWords - wordIdx);
       const addr = startAddress + wordIdx * 4;
       const chunk = await dap.readBlock(addr, chunkCount);
+      if (chunk.length !== chunkCount) {
+        throw new DapTransferError(
+          `Verify readback at 0x${addr.toString(16)} expected ${chunkCount} words, received ${chunk.length}.`
+        );
+      }
 
       for (let i = 0; i < chunk.length; i++) {
         const actualWord = chunk[i];
@@ -395,33 +421,17 @@ export class NordicHandler extends PlatformHandler {
 
   private async verifyRecovery(dap: DapAdi): Promise<void> {
     log.info('Verifying device accessibility...');
-    try {
-      const verifyIdr = await readAPReg(dap, this.ctrlApNum, CTRL_AP_IDR_REG);
-      if (verifyIdr !== undefined) {
-        log.info(`Post-erase CTRL-AP IDR: 0x${verifyIdr.toString(16).toUpperCase()}`);
-      }
-      const protectStatus = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
-      if (protectStatus !== undefined) {
-        log.info(`ERASEPROTECTSTATUS: ${protectStatus}`);
-        if (protectStatus >= 1) {
-          log.info('Device is unlocked');
-        } else {
-          log.warn('Device may still be locked');
-          await sleep(500);
-          await dap.reconnect();
-          await sleep(200);
-          const retryStatus = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
-          if (retryStatus !== undefined && retryStatus >= 1) {
-            log.info('Device is now unlocked after retry');
-          } else {
-            log.warn('Device still appears locked after retry');
-          }
-        }
-      }
-    } catch (err) {
-      log.warn(`Verification warning: ${(err as Error).message}`);
-      log.warn('Device may need manual power cycle');
+    let status = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
+    if (status === 0 || status === undefined) {
+      await sleep(500);
+      await dap.reconnect();
+      await sleep(200);
+      status = await readAPReg(dap, this.ctrlApNum, CTRL_AP_ERASEPROTECTSTATUS);
     }
+    if (status === undefined || status < 1) {
+      throw new FreeOcdError('Recovery could not verify that the device is unlocked.', 'RECOVER_FAILED');
+    }
+    log.info('Device is unlocked');
   }
 
   private async initFlashController(dap: DapAdi, transport: DapjsTransport): Promise<void> {
@@ -432,105 +442,49 @@ export class NordicHandler extends PlatformHandler {
     } else if (type === 'nvmc') {
       await this.initNVMC(dap, transport, base);
     } else {
-      log.warn(`Unknown flash controller type: ${type}`);
+      throw new FreeOcdError(`Unknown flash controller type: ${type}`, 'INVALID_TARGET');
     }
   }
 
   private async initRRAMC(dap: DapAdi, transport: DapjsTransport, base: number): Promise<void> {
-    const regs = this.target.flashController.registers;
-    const configOffset = parseInt(regs.config.offset, 16);
-    const configValue = parseInt(regs.config.enableValue ?? '0x101', 16);
-    const readyOffset = parseInt(regs.ready.offset, 16);
-    const configAddr = base + configOffset;
-    const readyAddr = base + readyOffset;
-
-    log.info('Configuring RRAMC for flash programming...');
-    try {
-      const currentConfig = await dap.readMem32(configAddr);
-      log.info(`Current RRAMC CONFIG: 0x${currentConfig.toString(16)}`);
-
-      await rawDapTransferWrite(transport, [
-        {
-          port: DAP_PORT_ACCESS,
-          mode: DAP_TRANSFER_WRITE,
-          register: AP_TAR,
-          value: configAddr
-        }
-      ]);
-      await rawDapTransferWrite(transport, [
-        {
-          port: DAP_PORT_ACCESS,
-          mode: DAP_TRANSFER_WRITE,
-          register: AP_DRW,
-          value: configValue
-        }
-      ]);
-
-      const newConfig = await dap.readMem32(configAddr);
-      log.info(`New RRAMC CONFIG: 0x${newConfig.toString(16)}`);
-
-      if ((newConfig & 0x1) !== 1) {
-        log.warn('RRAMC WEN bit not set');
-      } else {
-        log.info('RRAMC write mode enabled');
-      }
-
-      let ready = await dap.readMem32(readyAddr);
-      let retries = 0;
-      while ((ready & 0x1) === 0 && retries < 100) {
-        await sleep(10);
-        ready = await dap.readMem32(readyAddr);
-        retries++;
-      }
-      if ((ready & 0x1) === 0) {
-        log.warn('RRAMC not ready after timeout');
-      } else {
-        log.info('RRAMC is ready for programming');
-      }
-    } catch (err) {
-      log.warn(`RRAMC configuration error: ${(err as Error).message}`);
-      log.info('Attempting flash write anyway...');
+    const { config, ready } = this.target.flashController.registers;
+    if (!config || !ready) {
+      throw new FreeOcdError('Target is missing RRAMC configuration or ready registers.', 'INVALID_TARGET');
     }
+    await this.enableWriteMode(
+      dap, transport, 'RRAMC', base + Number(config.offset), base + Number(ready.offset),
+      Number(config.enableValue ?? '0x101'), 0x1
+    );
   }
 
   private async initNVMC(dap: DapAdi, transport: DapjsTransport, base: number): Promise<void> {
-    const NVMC_CONFIG = base + 0x504;
-    const NVMC_READY = base + 0x400;
-    const NVMC_CONFIG_WEN = 1;
+    await this.enableWriteMode(dap, transport, 'NVMC', base + 0x504, base + 0x400, 1, 0x3);
+  }
 
-    log.info('Configuring NVMC for flash programming...');
-    try {
-      await rawDapTransferWrite(transport, [
-        {
-          port: DAP_PORT_ACCESS,
-          mode: DAP_TRANSFER_WRITE,
-          register: AP_TAR,
-          value: NVMC_CONFIG
+  private async enableWriteMode(
+    dap: DapAdi, transport: DapjsTransport, controller: string,
+    configAddr: number, readyAddr: number, configValue: number, modeMask: number
+  ): Promise<void> {
+    log.info(`Configuring ${controller} for flash programming...`);
+    await rawDapTransferWrite(transport, [
+      { port: DAP_PORT_ACCESS, mode: DAP_TRANSFER_WRITE, register: AP_TAR, value: configAddr }
+    ]);
+    await rawDapTransferWrite(transport, [
+      { port: DAP_PORT_ACCESS, mode: DAP_TRANSFER_WRITE, register: AP_DRW, value: configValue }
+    ]);
+
+    for (let retries = 0; retries <= 100; retries++) {
+      if ((await dap.readMem32(readyAddr) & 0x1) !== 0) {
+        if ((await dap.readMem32(configAddr) & modeMask) !== 1) {
+          throw new DapTransferError(`${controller} WEN bit not set in write mode.`);
         }
-      ]);
-      await rawDapTransferWrite(transport, [
-        {
-          port: DAP_PORT_ACCESS,
-          mode: DAP_TRANSFER_WRITE,
-          register: AP_DRW,
-          value: NVMC_CONFIG_WEN
-        }
-      ]);
-      let ready = await dap.readMem32(NVMC_READY);
-      let retries = 0;
-      while ((ready & 0x1) === 0 && retries < 100) {
+        return;
+      }
+      if (retries < 100) {
         await sleep(10);
-        ready = await dap.readMem32(NVMC_READY);
-        retries++;
       }
-      if ((ready & 0x1) === 1) {
-        log.info('NVMC write mode enabled');
-      } else {
-        log.warn('NVMC not ready after timeout');
-      }
-    } catch (err) {
-      log.warn(`NVMC configuration error: ${(err as Error).message}`);
     }
+    throw new DapTransferError(`${controller} not ready after timeout.`);
   }
 }
 

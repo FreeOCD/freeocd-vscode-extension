@@ -106,8 +106,8 @@ export class Flasher {
       // Acquire the shared cross-entry-point lock (coordinates with RTT
       // and any future probe user).
       const lock = this.deps.lock;
-      const lockAcquired = lock ? lock.tryAcquire(op, `flasher:${op}`) : true;
-      if (!lockAcquired) {
+      const lockToken = lock?.tryAcquire(op, `flasher:${op}`);
+      if (lock && !lockToken) {
         const held = lock?.getCurrent();
         throw new FreeOcdError(
           `Cannot start ${op}: ${held ?? 'another'} operation is already in progress.`,
@@ -118,8 +118,8 @@ export class Flasher {
       try {
         return await fn();
       } finally {
-        if (lock) {
-          lock.release(op);
+        if (lock && lockToken) {
+          lock.release(lockToken);
         }
       }
     } finally {

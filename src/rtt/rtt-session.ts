@@ -43,6 +43,7 @@ export class RttSession {
   private handler: RttHandler | undefined;
   private terminal: RttTerminal | undefined;
   private discovery: symbol | undefined;
+  private lockToken: symbol | undefined;
 
   constructor(
     private readonly deps: RttSessionDeps,
@@ -95,7 +96,8 @@ export class RttSession {
     if (this.handler) {
       return this.handler;
     }
-    if (this.discovery || !operationLock.tryAcquire('RTT', 'RttSession.connect')) {
+    const lockToken = this.discovery ? undefined : operationLock.tryAcquire('RTT', 'RttSession.connect');
+    if (!lockToken) {
       const held = operationLock.getCurrent();
       throw new FreeOcdError(
         `Cannot connect RTT: ${held ?? 'another'} operation is already in progress.`,
@@ -105,7 +107,8 @@ export class RttSession {
 
     const discovery = Symbol();
     this.discovery = discovery;
-    const ownsDiscovery = () => this.discovery === discovery && operationLock.isLockedBy('RTT');
+    this.lockToken = lockToken;
+    const ownsDiscovery = () => this.discovery === discovery && operationLock.owns(lockToken);
     let processor: CortexMProcessor | undefined;
     let resumeOnFailure = false;
     try {
@@ -182,7 +185,8 @@ export class RttSession {
         }
         if (this.discovery === discovery) {
           this.discovery = undefined;
-          operationLock.release('RTT');
+          this.lockToken = undefined;
+          operationLock.release(lockToken);
         }
       }
     }
@@ -250,6 +254,10 @@ export class RttSession {
       }
       this.handler = undefined;
     }
-    operationLock.release('RTT');
+    const token = this.lockToken;
+    this.lockToken = undefined;
+    if (token) {
+      operationLock.release(token);
+    }
   }
 }

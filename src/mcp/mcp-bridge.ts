@@ -67,6 +67,12 @@ const REQUEST_ID_RE = /^request-(.+)\.json$/u;
 /** Maximum number of recently-handled requestIds to remember for dedup. */
 const DEDUP_WINDOW = 256;
 
+const workspaceWatch = {
+  createDirectory: (uri: vscode.Uri) => vscode.workspace.fs.createDirectory(uri),
+  createFileSystemWatcher: (pattern: vscode.RelativePattern) =>
+    vscode.workspace.createFileSystemWatcher(pattern)
+};
+
 export class McpBridge {
   private readonly statusUri: vscode.Uri;
 
@@ -75,33 +81,67 @@ export class McpBridge {
   private statusDebounce: ReturnType<typeof setTimeout> | undefined;
   private pendingStatus: McpStatus | undefined;
   private enabled = true;
+  private disposed = false;
+  private generation = 0;
+  private starting: Promise<void> | undefined;
   // Keep insertion-ordered so we can evict the oldest id when we exceed the
   // dedup window. Stores the last N requestIds we've started handling.
   private readonly recentIds = new Set<string>();
 
   constructor(
     public readonly ipcDir: vscode.Uri,
-    private readonly sessionLog: SessionLog
+    private readonly sessionLog: SessionLog,
+    private readonly watch = workspaceWatch
   ) {
     this.statusUri = vscode.Uri.joinPath(ipcDir, STATUS_FILE);
   }
 
   public async activate(handler: McpRequestHandler): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
     this.handler = handler;
-    await vscode.workspace.fs.createDirectory(this.ipcDir);
+    await this.start();
+  }
 
+  private async start(): Promise<void> {
+    if (!this.enabled || this.watcher) {
+      return;
+    }
+    const generation = this.generation;
+    this.starting ??= this.startWatcher(generation).finally(() => {
+      if (generation === this.generation) {
+        this.starting = undefined;
+      }
+    });
+    await this.starting;
+  }
+
+  private async startWatcher(generation: number): Promise<void> {
+    await this.watch.createDirectory(this.ipcDir);
+    if (generation !== this.generation) {
+      return;
+    }
     const pattern = new vscode.RelativePattern(this.ipcDir, REQUEST_GLOB);
-    this.watcher = vscode.workspace.createFileSystemWatcher(pattern);
-    this.watcher.onDidChange((uri) => this.consumeRequest(uri));
-    this.watcher.onDidCreate((uri) => this.consumeRequest(uri));
+    this.watcher = this.watch.createFileSystemWatcher(pattern);
+    const consume = (uri: vscode.Uri) => {
+      if (generation === this.generation) {
+        return this.consumeRequest(uri);
+      }
+      return undefined;
+    };
+    this.watcher.onDidChange(consume);
+    this.watcher.onDidCreate(consume);
     log.info(`MCP bridge active at ${this.ipcDir.fsPath}`);
   }
 
   public setEnabled(enabled: boolean): void {
+    if (this.disposed) {
+      return;
+    }
     this.enabled = enabled;
     if (!enabled) {
-      this.watcher?.dispose();
-      this.watcher = undefined;
+      this.stop();
       return;
     }
     if (!this.watcher && this.handler) {
@@ -109,15 +149,25 @@ export class McpBridge {
       // callers — but we must surface activation failures instead of
       // swallowing them silently (otherwise the bridge appears enabled
       // while no watcher is installed and no MCP requests are processed).
-      this.activate(this.handler).catch((err) => {
+      this.start().catch((err) => {
         log.error(err as Error);
       });
     }
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.enabled = false;
+    this.handler = undefined;
+    this.stop();
+  }
+
+  private stop(): void {
+    this.generation++;
+    this.starting = undefined;
     this.watcher?.dispose();
     this.watcher = undefined;
+    this.pendingStatus = undefined;
     if (this.statusDebounce) {
       clearTimeout(this.statusDebounce);
       this.statusDebounce = undefined;

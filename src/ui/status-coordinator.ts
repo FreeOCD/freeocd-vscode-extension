@@ -17,11 +17,13 @@ import type { TargetManager } from '../target/target-manager';
 import type { McpBridge } from '../mcp/mcp-bridge';
 import type { SessionLog } from '../mcp/session-log';
 import type { RttState, TargetDefinition } from '../common/types';
+import type { OperationLock } from '../common/operation-lock';
 
 export interface StatusCoordinatorDeps {
-  connection: ConnectionManager;
-  targets: TargetManager;
-  bridge: McpBridge;
+  connection: Pick<ConnectionManager, 'getInfo'>;
+  targets: Pick<TargetManager, 'getCurrent'>;
+  bridge: Pick<McpBridge, 'publishStatus'>;
+  operationLock: Pick<OperationLock, 'getCurrent'>;
   sessionLog: SessionLog;
   hexUri(): vscode.Uri | undefined;
   rttState(): RttState;
@@ -61,7 +63,7 @@ export class StatusCoordinator {
         ? { id: target.id, name: target.name, platform: target.platform }
         : undefined,
       hexFile: hexUri?.fsPath,
-      flash: { inProgress: false },
+      flash: { inProgress: this.deps.operationLock.getCurrent() === 'FLASH' },
       rtt: this.deps.rttState(),
       lastError: sessionLog.lastError()?.error,
       timestamp: new Date().toISOString()
