@@ -12,6 +12,9 @@ development — powered by [DAP.js] and integrated with every MCP-capable IDE
 (VS Code Copilot, Windsurf, Cursor, Cline) so AI agents can drive your
 hardware the same way you do.
 
+The extension requires **VS Code 1.123+** (Node.js 24 in the desktop
+extension host), or an IDE based on a compatible VS Code version.
+
 ## Design Philosophy
 
 A debugger is a tool that developers place their trust in during the most
@@ -35,8 +38,7 @@ critical moments of development. We hold ourselves to that standard:
   LF→CRLF translation, configurable polling interval).
 - **Auto-flash on save** for a single selected `.hex` file, with optional
   confirmation dialog.
-- **Full MCP surface**: tools, prompts, resources, and chat tool sets
-  (requires VS Code 1.102+).
+- **Full MCP surface**: tools, prompts, resources, and chat tool sets.
 - **Target JSON + Zod schema**: nRF54L15 out of the box, AI-assisted
   workflow for any additional MCU.
 - **Tasks API**: chain flash / verify / recover from `tasks.json`.
@@ -74,9 +76,9 @@ workflow.
 
 ## MCP integration
 
-The extension auto-registers an MCP server with any VSCode-family IDE that
-implements `vscode.lm.registerMcpServerDefinitionProvider` (VS Code 1.102+,
-Windsurf Next 1.110+). For other clients, run `FreeOCD: Setup MCP` to copy
+The extension auto-registers an MCP server with any compatible VSCode-family
+IDE that implements `vscode.lm.registerMcpServerDefinitionProvider`.
+For other clients, run `FreeOCD: Setup MCP` to copy
 ready-to-paste JSON into your clipboard for:
 
 - **Windsurf** — `~/.codeium/windsurf/mcp_config.json`
@@ -85,7 +87,7 @@ ready-to-paste JSON into your clipboard for:
 
 ### Tool Sets
 
-VS Code 1.102+ lets you group MCP tools under a single `#mention` via a tool
+VS Code lets you group MCP tools under a single `#mention` via a tool
 sets file (the `contributes.chatToolSets` manifest entry does not exist).
 FreeOCD ships a ready-to-import JSONC file so you do not have to hand-craft
 one.
