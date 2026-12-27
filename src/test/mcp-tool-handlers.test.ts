@@ -171,6 +171,58 @@ suite('MCP DAP and RTT contracts', () => {
     assert.deepEqual(transfers, [0xfffffffc, 0xffffffff, 0xffffffff]);
   });
 
+  test('bounds decoded DAP writes and RTT read sizes', async () => {
+    const transfers: number[] = [];
+    const ctx = {
+      connection: {
+        isConnected: () => true,
+        getDap: () => ({ adi: { writeBytes: (_address: number, bytes: Uint8Array) => transfers.push(bytes.length) } })
+      },
+      getRtt: () => ({ read: (_id: number, max: number) => { transfers.push(max); return new Uint8Array(); } }),
+      operationLock: new OperationLock()
+    } as unknown as McpToolContext;
+    const write = (size: number) => call(ctx, 'dap_write_bytes', { address: 0, dataBase64: Buffer.alloc(size).toString('base64') });
+    await assert.rejects(write(16385), { code: 'ARG_VALIDATION' });
+    await assert.rejects(write(50000), { code: 'ARG_VALIDATION' });
+    await assert.rejects(call(ctx, 'rtt_read', { maxBytes: 65537 }), { code: 'ARG_VALIDATION' });
+    await assert.rejects(call(ctx, 'rtt_read', { maxBytes: 0 }), { code: 'ARG_VALIDATION' });
+    assert.deepEqual(transfers, []);
+    await write(16384);
+    assert.deepEqual(await call(ctx, 'rtt_read', { maxBytes: 65536 }), { bytesBase64: '', length: 0 });
+    assert.deepEqual(transfers, [16384, 65536]);
+  });
+
+  test('reads the explicit Cortex-M register list and bounds individual register IDs', async () => {
+    const { CortexM, CmsisDAP } = require('../dap.umd.js') as DapjsModule;
+    const proxy = new CmsisDAP({
+      packetSize: 64,
+      async open() {},
+      async close() {},
+      async write() {},
+      async read() { return new DataView(new ArrayBuffer(0)); }
+    }, 0);
+    const original = CortexM.prototype.readCoreRegister;
+    const read: number[] = [];
+    CortexM.prototype.readCoreRegister = async (id) => { read.push(id); return id; };
+    try {
+      const ctx = {
+        connection: { isConnected: () => true, getDap: () => ({ proxy }) },
+        operationLock: new OperationLock()
+      } as unknown as McpToolContext;
+      for (const registerId of [-1, 21, 0.5]) {
+        await assert.rejects(call(ctx, 'processor_read_core_register', { registerId }), { code: 'ARG_VALIDATION' });
+        await assert.rejects(call(ctx, 'processor_write_core_register', { registerId, value: 0 }), { code: 'ARG_VALIDATION' });
+      }
+      assert.deepEqual(read, []);
+      const registers = Array.from({ length: 21 }, (_, id) => id);
+      assert.deepEqual(await call(ctx, 'processor_read_core_registers', {}), registers);
+      assert.equal(await call(ctx, 'processor_read_core_register', { registerId: 20 }), 20);
+      assert.deepEqual(read, [...registers, 20]);
+    } finally {
+      CortexM.prototype.readCoreRegister = original;
+    }
+  });
+
   test('queues overlapping RTT consumers through the cursor update and recovers after a failed read', async () => {
     const base = 0x20000000;
     const ring = base + 0x1000;

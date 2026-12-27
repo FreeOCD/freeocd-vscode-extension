@@ -20,6 +20,7 @@
  */
 
 import { log } from '../common/logger';
+import { FreeOcdError } from '../common/errors';
 import type { RttState } from '../common/types';
 
 interface Processor {
@@ -74,6 +75,10 @@ export class RttHandler {
   constructor(private readonly processor: Processor, options: RttOptions = {}) {
     this.scanStartAddress = options.scanStartAddress ?? 0x20000000;
     this.scanRange = options.scanRange ?? 0x10000;
+    if (!Number.isInteger(this.scanStartAddress) || this.scanStartAddress < 0 || this.scanStartAddress % 4 !== 0 ||
+        !Number.isInteger(this.scanRange) || this.scanRange < 1 || this.scanStartAddress + this.scanRange > 0x1_0000_0000) {
+      throw new FreeOcdError('RTT scan requires a word-aligned 32-bit start and a positive byte range within the 32-bit address space.', 'ARG_VALIDATION');
+    }
     this.scanBlockSize = options.scanBlockSize ?? 0x1000;
     this.scanStride = options.scanStride ?? 0x0800;
   }
@@ -98,9 +103,13 @@ export class RttHandler {
         return -1;
       }
       try {
+        const words = Math.floor(Math.min(this.scanBlockSize, this.scanRange - offset) / 4);
+        if (words === 0) {
+          break;
+        }
         const data32 = await this.processor.readBlock(
           this.scanStartAddress + offset,
-          this.scanBlockSize / 4
+          words
         );
         const data = new Uint8Array(data32.buffer, data32.byteOffset, data32.byteLength);
         for (let from = 0; from < data.length;) {
@@ -150,6 +159,10 @@ export class RttHandler {
   }
 
   private async readCandidate(address: number, shouldContinue: () => boolean) {
+    const scanEnd = this.scanStartAddress + this.scanRange;
+    if (address + HEADER_SIZE > scanEnd) {
+      return undefined;
+    }
     const header = await this.processor.readBlock(address, HEADER_SIZE / 4);
     const bytes = new Uint8Array(header.buffer, header.byteOffset, header.byteLength);
     if (bytes.length < HEADER_SIZE || indexOfBytes(bytes, RTT_SIGNATURE_BYTES, 0) !== 0) {
@@ -162,7 +175,7 @@ export class RttHandler {
     const size = count * DESCRIPTOR_SIZE;
     const base = address + HEADER_SIZE;
     if (!count || numBufUp > MAX_BUFFERS_PER_DIRECTION || numBufDown > MAX_BUFFERS_PER_DIRECTION ||
-        base + size > 0x100000000 || !shouldContinue()) {
+        base + size > scanEnd || !shouldContinue()) {
       return undefined;
     }
     const descriptors = await this.processor.readBlock(base, size / 4);

@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,17 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 
 suite('Bundled MCP server', () => {
+  test('rejects invalid request timeout configuration before starting the server', () => {
+    for (const timeout of ['', '0', '-1', '1.5', 'Infinity', 'NaN', '600001']) {
+      const result = spawnSync(process.execPath, [join(__dirname, '..', 'mcp-server.js')], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', FREEOCD_IPC_DIR: tmpdir(), FREEOCD_REQUEST_TIMEOUT_MS: timeout },
+        encoding: 'utf8',
+        timeout: 3000
+      });
+      assert.equal(result.status, 2, timeout);
+      assert.match(result.stderr, /FREEOCD_REQUEST_TIMEOUT_MS must be an integer between 1 and 600000/u);
+    }
+  });
   test('initializes and lists tools over stdio with an empty IPC directory', async () => {
     const ipcDir = mkdtempSync(join(tmpdir(), 'freeocd-mcp-test-'));
     const transport = new StdioClientTransport({

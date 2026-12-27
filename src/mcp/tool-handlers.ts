@@ -21,6 +21,7 @@ import type { McpRequest } from './mcp-bridge';
 import type { AutoFlashWatcher } from '../flasher/auto-flash-watcher';
 
 import { ALL_TOOLS, EXTENSION_TOOLS } from './tools';
+import { MAX_DAP_WRITE_BYTES } from './tools/dap-tools';
 import { DAP_PORT_DEBUG, DAP_TRANSFER_WRITE, DP_REG_SELECT, readAPReg, writeAPReg } from '../dap/dap-operations';
 import { FreeOcdError, NotConnectedError, NoTargetError } from '../common/errors';
 import { log } from '../common/logger';
@@ -434,6 +435,9 @@ const dapHandlers: Record<string, ToolHandler> = {
   }),
   dap_write_bytes: dapHandler((dap, args) => {
     const bytes = base64ToBuffer(String(args.dataBase64));
+    if (bytes.length > MAX_DAP_WRITE_BYTES) {
+      throw new FreeOcdError(`DAP byte writes are limited to ${MAX_DAP_WRITE_BYTES} decoded bytes.`, 'ARG_VALIDATION');
+    }
     validateMemoryAccess(Number(args.address), bytes.length);
     return dap.callAdi('writeBytes', args.address, bytes);
   })
@@ -469,7 +473,9 @@ const processorHandlers: Record<string, ToolHandler> = {
   processor_read_core_register: processorHandler((cortex, args) =>
     cortex.readCoreRegister(Number(args.registerId))
   ),
-  processor_read_core_registers: processorHandler((cortex) => cortex.readCoreRegisters()),
+  processor_read_core_registers: processorHandler((cortex) =>
+    cortex.readCoreRegisters(Array.from({ length: 21 }, (_, registerId) => registerId))
+  ),
   processor_write_core_register: processorHandler(async (cortex, args) => {
     await cortex.writeCoreRegister(Number(args.registerId), Number(args.value));
     return { ok: true };

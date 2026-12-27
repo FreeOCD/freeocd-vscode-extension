@@ -57,8 +57,9 @@ export const dapWriteBlockSchema = z
 export const dapReadBytesSchema = z
   .object({ address: u32, length: z.number().int().min(1).max(16384) })
   .strict();
+export const MAX_DAP_WRITE_BYTES = 16384;
 export const dapWriteBytesSchema = z
-  .object({ address: u32, dataBase64: z.string().min(1) })
+  .object({ address: u32, dataBase64: z.string().min(1).max(Math.ceil(MAX_DAP_WRITE_BYTES / 3) * 4) })
   .strict();
 
 /** Read-only hardware inspection: `openWorldHint:true` because we still touch the probe. */

@@ -58,7 +58,7 @@ export interface CortexMProcessor extends DapAdi {
   resume(): Promise<void>;
   softReset(): Promise<void>;
   readCoreRegister(register: number): Promise<number>;
-  readCoreRegisters(registers?: number[]): Promise<number[]>;
+  readCoreRegisters(registers: number[]): Promise<number[]>;
   writeCoreRegister(register: number, value: number): Promise<void>;
   execute(
     address: number,

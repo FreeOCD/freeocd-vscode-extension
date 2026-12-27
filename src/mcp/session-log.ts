@@ -15,10 +15,16 @@ import type { SessionLogEntry } from '../common/types';
 export class SessionLog {
   private entries: SessionLogEntry[] = [];
 
-  constructor(private capacity: number = 200) {}
+  private capacity = 200;
+
+  constructor(capacity: number = 200) {
+    this.setCapacity(capacity);
+  }
 
   public setCapacity(capacity: number): void {
-    this.capacity = Math.max(10, capacity);
+    this.capacity = Number.isNaN(capacity) || typeof capacity !== 'number'
+      ? 200
+      : Math.trunc(Math.min(1000, Math.max(10, capacity)));
     this.trim();
   }
 

@@ -217,7 +217,7 @@
           "type": "number",
           "default": 200,
           "minimum": 10,
-          "maximum": 2000,
+          "maximum": 1000,
           "description": "%config.mcp.sessionLogSize%"
         },
         "freeocd.log.level": {

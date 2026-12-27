@@ -28,6 +28,13 @@ import type { TargetManager } from '../target/target-manager';
 import type { RttHandler } from './rtt-handler';
 import { RttTerminal } from './rtt-terminal';
 
+function readHexSetting(config: vscode.WorkspaceConfiguration, key: string, fallback: string): number {
+  const value = config.get<string>(key, fallback);
+  return typeof value === 'string' && /^(?:0x)?[0-9a-f]+$/iu.test(value.trim())
+    ? parseInt(value.trim(), 16)
+    : NaN;
+}
+
 export interface RttSessionDeps {
   connection: Pick<ConnectionManager, 'isConnected'> & { getDap(): Pick<Dap, 'proxy'> };
   targets: Pick<TargetManager, 'getCurrent'>;
@@ -118,6 +125,9 @@ export class RttSession {
         return null;
       }
       processor = this.createProcessor(connection.getDap().proxy);
+      const scanStart = options?.scanStart ?? readHexSetting(config, 'rtt.scanStart', '0x20000000');
+      const scanRange = options?.scanRange ?? readHexSetting(config, 'rtt.scanRange', '0x10000');
+      const handler = new RttHandler(processor, { scanStartAddress: scanStart, scanRange });
 
       log.info('RTT: issuing soft reset + halt to clean up target state...');
       try {
@@ -145,14 +155,6 @@ export class RttSession {
       if (!ownsDiscovery()) {
         return null;
       }
-      const scanStart =
-        options?.scanStart ?? parseInt(config.get<string>('rtt.scanStart', '0x20000000'), 16);
-      const scanRange =
-        options?.scanRange ?? parseInt(config.get<string>('rtt.scanRange', '0x10000'), 16);
-      const handler = new RttHandler(processor, {
-        scanStartAddress: scanStart,
-        scanRange
-      });
       const count = await handler.init(ownsDiscovery);
       if (count <= 0 || !ownsDiscovery()) {
         return null;
@@ -220,6 +222,10 @@ export class RttSession {
     this.terminal?.dispose();
     this.terminal = new RttTerminal(this.handler, pollingIntervalMs);
     this.terminal.show();
+  }
+
+  public setTerminalPollingInterval(pollingIntervalMs: number): void {
+    this.terminal?.setPollingInterval(pollingIntervalMs);
   }
 
   /**
