@@ -474,7 +474,7 @@ const processorHandlers: Record<string, ToolHandler> = {
     cortex.readCoreRegister(Number(args.registerId))
   ),
   processor_read_core_registers: processorHandler((cortex) =>
-    cortex.readCoreRegisters(Array.from({ length: 21 }, (_, registerId) => registerId))
+    cortex.readCoreRegisters([...Array.from({ length: 19 }, (_, registerId) => registerId), 20])
   ),
   processor_write_core_register: processorHandler(async (cortex, args) => {
     await cortex.writeCoreRegister(Number(args.registerId), Number(args.value));

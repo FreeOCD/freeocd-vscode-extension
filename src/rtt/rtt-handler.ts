@@ -175,7 +175,7 @@ export class RttHandler {
     const size = count * DESCRIPTOR_SIZE;
     const base = address + HEADER_SIZE;
     if (!count || numBufUp > MAX_BUFFERS_PER_DIRECTION || numBufDown > MAX_BUFFERS_PER_DIRECTION ||
-        base + size > scanEnd || !shouldContinue()) {
+        base + size > 0x1_0000_0000 || !shouldContinue()) {
       return undefined;
     }
     const descriptors = await this.processor.readBlock(base, size / 4);

@@ -16,7 +16,7 @@ import { z } from 'zod/v3';
 import type { ToolDefinition } from './tool-registry';
 
 const u32 = z.number().int().min(0).max(0xffffffff);
-const registerId = z.number().int().min(0).max(20);
+const registerId = z.number().int().min(0).max(0x7f);
 
 export const processorGetStateSchema = z.object({}).strict();
 export const processorIsHaltedSchema = z.object({}).strict();

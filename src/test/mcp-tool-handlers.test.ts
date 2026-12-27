@@ -202,24 +202,36 @@ suite('MCP DAP and RTT contracts', () => {
       async read() { return new DataView(new ArrayBuffer(0)); }
     }, 0);
     const original = CortexM.prototype.readCoreRegister;
+    const originalWrite = CortexM.prototype.writeCoreRegister;
     const read: number[] = [];
+    const written: Array<[number, number]> = [];
     CortexM.prototype.readCoreRegister = async (id: number) => { read.push(id); return id; };
+    CortexM.prototype.writeCoreRegister = async (id: number, value: number) => { written.push([id, value]); };
     try {
       const ctx = {
         connection: { isConnected: () => true, getDap: () => ({ proxy }) },
         operationLock: new OperationLock()
       } as unknown as McpToolContext;
-      for (const registerId of [-1, 21, 0.5]) {
+      for (const registerId of [-1, 128, 0.5]) {
         await assert.rejects(call(ctx, 'processor_read_core_register', { registerId }), { code: 'ARG_VALIDATION' });
         await assert.rejects(call(ctx, 'processor_write_core_register', { registerId, value: 0 }), { code: 'ARG_VALIDATION' });
       }
       assert.deepEqual(read, []);
-      const registers = Array.from({ length: 21 }, (_, id) => id);
+      assert.deepEqual(written, []);
+      const registers = [...Array.from({ length: 19 }, (_, id) => id), 20];
       assert.deepEqual(await call(ctx, 'processor_read_core_registers', {}), registers);
       assert.equal(await call(ctx, 'processor_read_core_register', { registerId: 20 }), 20);
       assert.deepEqual(read, [...registers, 20]);
+      const fpu = [33, 64, 95];
+      for (const registerId of fpu) {
+        assert.equal(await call(ctx, 'processor_read_core_register', { registerId }), registerId);
+        assert.deepEqual(await call(ctx, 'processor_write_core_register', { registerId, value: 42 }), { ok: true });
+      }
+      assert.deepEqual(read, [...registers, 20, ...fpu]);
+      assert.deepEqual(written, fpu.map((id) => [id, 42]));
     } finally {
       CortexM.prototype.readCoreRegister = original;
+      CortexM.prototype.writeCoreRegister = originalWrite;
     }
   });
 
