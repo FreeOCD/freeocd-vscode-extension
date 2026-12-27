@@ -21,12 +21,12 @@ import type { McpRequest } from './mcp-bridge';
 import type { AutoFlashWatcher } from '../flasher/auto-flash-watcher';
 
 import { ALL_TOOLS, EXTENSION_TOOLS } from './tools';
-import { readAPReg } from '../dap/dap-operations';
+import { DAP_PORT_DEBUG, DAP_TRANSFER_WRITE, DP_REG_SELECT, readAPReg, writeAPReg } from '../dap/dap-operations';
 import { FreeOcdError, NotConnectedError, NoTargetError } from '../common/errors';
 import { log } from '../common/logger';
 import { loadDapjs } from '../common/dapjs-loader';
 import { resolveHexUri as resolveWorkspaceHexUri } from '../common/hex-path';
-import type { CortexMProcessor, DapAdi } from '../dap/dapjs-types';
+import type { CmsisDapProxy, CortexMProcessor, DapAdi } from '../dap/dapjs-types';
 import type { OperationLock } from '../common/operation-lock';
 
 export interface McpToolContext {
@@ -182,7 +182,7 @@ const rttHandlers: Record<string, ToolHandler> = {
   },
   rtt_read: async (ctx, args) => {
     const rtt = requireExists(ctx.getRtt(), 'RTT not connected.');
-    const bytes = await rtt.read(Number(args.bufId ?? 0));
+    const bytes = await rtt.read(Number(args.bufId ?? 0), args.maxBytes as number | undefined);
     return { bytesBase64: bufferToBase64(bytes), length: bytes.length };
   },
   rtt_write: async (ctx, args) => {
@@ -307,6 +307,7 @@ declare const EXTENSION_VERSION: string;
 
 interface DapCallers {
   adi: DapAdi;
+  proxy: CmsisDapProxy;
   callAdi(method: string, ...methodArgs: unknown[]): Promise<unknown>;
   callProxy(method: string, ...methodArgs: unknown[]): Promise<unknown>;
 }
@@ -351,7 +352,7 @@ function dapHandler(
       }
       return f.apply(proxy, methodArgs);
     };
-    return withDapLock(ctx, 'MCP DAP', () => fn({ adi, callAdi, callProxy }, args));
+    return withDapLock(ctx, 'MCP DAP', () => fn({ adi, proxy, callAdi, callProxy }, args));
   };
 }
 
@@ -359,12 +360,19 @@ const dapHandlers: Record<string, ToolHandler> = {
   // Proxy
   dap_info: dapHandler((dap, args) => dap.callProxy('dapInfo', args.key)),
   dap_swj_clock: dapHandler((dap, args) => dap.callProxy('swjClock', args.hz)),
-  dap_swj_sequence: dapHandler((dap, args) =>
-    dap.callProxy('swjSequence', args.bits, args.sequence)
-  ),
-  dap_transfer_configure: dapHandler((dap, args) =>
-    dap.callProxy('transferConfigure', args.idleCycles, args.waitRetry, args.matchRetry)
-  ),
+  dap_swj_sequence: dapHandler(async ({ proxy }, args) => {
+    const bits = Number(args.bits);
+    const sequence = Uint8Array.from(Buffer.from(String(args.sequence), 'hex'));
+    if (sequence.length !== Math.ceil(bits / 8)) {
+      throw new FreeOcdError('SWJ sequence must contain exactly enough hex bytes for the bit count.', 'ARG_VALIDATION');
+    }
+    await proxy.swjSequence(sequence, bits % 256);
+    return { ok: true };
+  }),
+  dap_transfer_configure: dapHandler(async ({ proxy }, args) => {
+    await proxy.configureTransfer(Number(args.idleCycles), Number(args.waitRetry), Number(args.matchRetry));
+    return { ok: true };
+  }),
   dap_connect: dapHandler((dap) => dap.callProxy('connect')),
   dap_disconnect: dapHandler((dap) => dap.callProxy('disconnect')),
   dap_reconnect: dapHandler((dap) => dap.callProxy('reconnect')),
@@ -376,9 +384,16 @@ const dapHandlers: Record<string, ToolHandler> = {
   dap_read_ap: dapHandler((dap, args) =>
     readAPReg(dap.adi, Number(args.apNum), Number(args.regOffset))
   ),
-  dap_write_ap: dapHandler((dap, args) =>
-    dap.callAdi('writeAP', args.apNum, args.regOffset, args.value)
-  ),
+  dap_write_ap: dapHandler(async ({ adi, proxy }, args) => {
+    try {
+      await writeAPReg(adi, Number(args.apNum), Number(args.regOffset), Number(args.value));
+    } finally {
+      // Force the hardware write even if ADI already caches SELECT=0, then resync ADI's cache.
+      await proxy.transfer([{ port: DAP_PORT_DEBUG, mode: DAP_TRANSFER_WRITE, register: DP_REG_SELECT, value: 0 }]);
+      await adi.writeDP(DP_REG_SELECT, 0);
+    }
+    return { ok: true };
+  }),
   dap_read_mem8: dapHandler((dap, args) => dap.callAdi('readMem8', args.address)),
   dap_read_mem16: dapHandler((dap, args) => dap.callAdi('readMem16', args.address)),
   dap_read_mem32: dapHandler((dap, args) => dap.callAdi('readMem32', args.address)),

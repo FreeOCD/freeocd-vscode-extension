@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import * as vscode from 'vscode';
+import { TargetManager } from '../target/target-manager';
 import { targetDefinitionJsonSchema, targetDefinitionSchema } from '../target/target-schema';
 
 const { validateTargets } = require('../../scripts/validate-targets.js') as {
@@ -56,6 +58,28 @@ suite('Target validation parity', () => {
     const { errors } = validateTargets(root);
     assert.match(errors.join('\n'), /does not match its path/);
     assert.match(errors.join('\n'), /no valid target definition/);
+  });
+
+  test('re-importing a selected target updates the active definition and emits a change', async () => {
+    const manager = new TargetManager(vscode.Uri.file(root), vscode.Uri.file(join(root, 'storage')));
+    const file = vscode.Uri.file(join(root, `${id}.json`));
+    try {
+      await manager.import(file);
+      assert.equal(manager.getCurrent(), undefined);
+      manager.select(id);
+      const updates: Array<string | undefined> = [];
+      manager.onDidChangeTarget((value) => updates.push(value?.name));
+      write(`${id}.json`, { ...target, name: 'Replacement' });
+      await manager.import(file);
+      assert.equal(manager.getCurrent(), manager.get(id));
+      assert.deepEqual(updates, ['Replacement']);
+      write(`${id}.json`, { ...target, name: '' });
+      await assert.rejects(manager.import(file), /name/u);
+      assert.equal(manager.getCurrent()?.name, 'Replacement');
+      assert.deepEqual(updates, ['Replacement']);
+    } finally {
+      manager.dispose();
+    }
   });
 
   test('rejects empty, invalid, and duplicate probe filters', () => {

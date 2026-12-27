@@ -16,6 +16,7 @@ import { z } from 'zod/v3';
 import type { ToolDefinition } from './tool-registry';
 
 const u32 = z.number().int().min(0).max(0xffffffff);
+const u16 = z.number().int().min(0).max(0xffff);
 const u8 = z.number().int().min(0).max(0xff);
 
 // ============================================================================
@@ -24,13 +25,13 @@ const u8 = z.number().int().min(0).max(0xff);
 export const dapInfoSchema = z.object({ key: u8 }).strict();
 export const dapSwjClockSchema = z.object({ hz: z.number().int().min(1) }).strict();
 export const dapSwjSequenceSchema = z
-  .object({ bits: z.number().int().min(1), sequence: z.string() })
+  .object({ bits: z.number().int().min(1).max(256), sequence: z.string().max(64).regex(/^(?:[0-9a-fA-F]{2})+$/u) })
   .strict();
 export const dapTransferConfigureSchema = z
   .object({
     idleCycles: u8,
-    waitRetry: u32,
-    matchRetry: u32
+    waitRetry: u16,
+    matchRetry: u16
   })
   .strict();
 export const dapConnectSchema = z.object({}).strict();
@@ -44,7 +45,7 @@ export const dapResetSchema = z.object({}).strict();
 export const dapReadRegSchema = z.object({ reg: u8 }).strict();
 export const dapWriteRegSchema = z.object({ reg: u8, value: u32 }).strict();
 export const dapReadApSchema = z.object({ apNum: u8, regOffset: u32 }).strict();
-export const dapWriteApSchema = z.object({ apNum: u8, regOffset: u32, value: u32 }).strict();
+export const dapWriteApSchema = z.object({ apNum: u8, regOffset: u8.multipleOf(4), value: u32 }).strict();
 export const dapReadMemSchema = z.object({ address: u32 }).strict();
 export const dapWriteMemSchema = z.object({ address: u32, value: u32 }).strict();
 export const dapReadBlockSchema = z

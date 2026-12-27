@@ -14,6 +14,7 @@
  */
 
 import type { DapTransferOp } from './dap-operations';
+import type { BufferSource } from '../transport/transport-interface';
 
 /** Subset of the DAPjs `ADI` API (memory + lifecycle operations). */
 export interface DapAdi {
@@ -41,6 +42,8 @@ export interface CmsisDapProxy {
   disconnect(): Promise<void>;
   reconnect(): Promise<void>;
   reset(): Promise<boolean>;
+  swjSequence(sequence: BufferSource, bitLength?: number): Promise<void>;
+  configureTransfer(idleCycles: number, waitRetry: number, matchRetry: number): Promise<void>;
   transfer(operations: DapTransferOp[]): Promise<number[]>;
 }
 

@@ -26,6 +26,7 @@ import type { ProbeInfo, TransportMethod } from '../common/types';
 import { log } from '../common/logger';
 
 const DEFAULT_PACKET_SIZE = 64;
+const READ_TIMEOUT_MS = 5000;
 
 /**
  * CMSIS-DAP v1 HID vendor-specific usage page.
@@ -146,12 +147,17 @@ export class HidTransport implements DapjsTransport {
   private readonly os = platform();
   private device: HID;
   private closed = false;
+  private closing: Promise<void> | undefined;
+  private pendingRead: { promise: Promise<number[]>; reject: (error: Error) => void } | undefined;
 
-  constructor(device: HID, private readonly reopen: () => HID) {
+  constructor(device: HID, private readonly reopen: () => HID, private readonly readTimeoutMs = READ_TIMEOUT_MS) {
     this.device = device;
   }
 
   public async open(): Promise<void> {
+    if (this.closing) {
+      await this.closing;
+    }
     // Re-create the underlying node-hid device if we were previously closed
     // (e.g. after DAPjs `ADI.reconnect()` which closes the transport then
     // re-opens it). node-hid does not support reopening a closed HID handle,
@@ -166,37 +172,97 @@ export class HidTransport implements DapjsTransport {
     if (this.closed) {
       return;
     }
-    this.closed = true;
+    if (this.closing) {
+      return this.closing;
+    }
+    this.closing = Promise.resolve().then(() => this.closeDevice());
     try {
-      this.device.close();
-    } catch (err) {
-      log.warn(`HidTransport.close error: ${(err as Error).message}`);
+      await this.closing;
+    } finally {
+      this.closing = undefined;
     }
   }
 
+  private async closeDevice(): Promise<void> {
+    const pending = this.pendingRead;
+    try {
+      this.device.close();
+    } catch (err) {
+      if (!pending) {
+        throw err;
+      }
+      // node-hid refuses to close the native handle while a callback read is running.
+      this.device.pause();
+      await pending.promise.catch(() => undefined);
+      this.device.close();
+    }
+    this.closed = true;
+    pending?.reject(new Error('HID transport was closed during read'));
+  }
+
   public async read(): Promise<DataView> {
+    if (this.closed || this.closing) {
+      throw new Error('HID transport is closed or closing');
+    }
+    if (this.pendingRead) {
+      throw new Error('HID read is already in progress');
+    }
     // Always use the async read callback (which runs on a node-hid background
     // thread) rather than the synchronous `readTimeout`. The sync variant
     // blocks the JS event loop and — on macOS — reliably causes `Cannot write
     // to hid device` errors after a few thousand iterations of a flash loop.
-    const data = await new Promise<number[]>((resolve, reject) => {
+    let resolveRead!: (bytes: number[]) => void;
+    let rejectRead!: (error: Error) => void;
+    const promise = new Promise<number[]>((resolve, reject) => {
+      resolveRead = resolve;
+      rejectRead = reject;
+    });
+    this.pendingRead = { promise, reject: rejectRead };
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      try {
+        this.device.pause();
+      } catch (err) {
+        log.warn(`HID interrupt after read timeout failed: ${(err as Error).message}`);
+      }
+    }, this.readTimeoutMs);
+    try {
       this.device.read((error, bytes) => {
         if (error) {
-          reject(error instanceof Error ? error : new Error(String(error)));
+          rejectRead(error instanceof Error ? error : new Error(String(error)));
         } else {
-          resolve(bytes);
+          resolveRead(bytes);
         }
       });
-    });
-
-    const buffer = new Uint8Array(data).buffer;
-    return new DataView(buffer);
+      const data = await promise;
+      if (this.closing || this.closed) {
+        throw new Error('HID transport was closed during read');
+      }
+      if (!timedOut) {
+        return new DataView(new Uint8Array(data).buffer);
+      }
+    } catch (err) {
+      if (!timedOut) {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timeout);
+      this.pendingRead = undefined;
+    }
+    throw new Error(`HID read timed out after ${this.readTimeoutMs} ms`);
   }
 
   public async write(data: BufferSource): Promise<void> {
     const view = ArrayBuffer.isView(data)
       ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
       : new Uint8Array(data);
+    if (this.closed || this.closing) {
+      throw new Error('HID transport is closed or closing');
+    }
+    if (view.byteLength === 0 || view.byteLength > this.packetSize) {
+      throw new Error(`HID payload must contain 1–${this.packetSize} bytes (got ${view.byteLength})`);
+    }
     const array: number[] = Array.from(view);
 
     // Pad to packet size.

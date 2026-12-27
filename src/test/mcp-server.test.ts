@@ -1,13 +1,14 @@
 import * as assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 
 suite('Bundled MCP server', () => {
   test('initializes and lists tools over stdio with an empty IPC directory', async () => {
@@ -24,6 +25,41 @@ suite('Bundled MCP server', () => {
       const { tools } = await client.listTools(undefined, { timeout: 5000 });
       assert.ok(tools.some((tool) => tool.name === 'describe_capabilities'));
       assert.ok(tools.every((tool) => tool.inputSchema.type === 'object'));
+    } finally {
+      await client.close();
+      rmSync(ipcDir, { recursive: true, force: true });
+    }
+  });
+
+  test('validates required prompt arguments and rejects corrupt status snapshots over stdio', async () => {
+    const ipcDir = mkdtempSync(join(tmpdir(), 'freeocd-mcp-contract-'));
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(__dirname, '..', 'mcp-server.js')],
+      env: { ELECTRON_RUN_AS_NODE: '1', FREEOCD_IPC_DIR: ipcDir }
+    });
+    const client = new Client({ name: 'freeocd-test', version: '1.0.0' });
+    try {
+      await client.connect(transport, { timeout: 5000 });
+      const name = 'create_target_from_datasheet';
+      await assert.rejects(client.getPrompt({ name }), {
+        code: ErrorCode.InvalidParams, message: /mcu_name, datasheet_text/u
+      });
+      await assert.rejects(client.getPrompt({ name, arguments: { mcu_name: 'Example', datasheet_text: ' ' } }), {
+        code: ErrorCode.InvalidParams, message: /datasheet_text/u
+      });
+      const { messages } = await client.getPrompt({ name, arguments: { mcu_name: 'Example', datasheet_text: 'Register map' } });
+      assert.match(JSON.stringify(messages), /Register map/u);
+      async function readStatus(): Promise<string> {
+        const [status] = (await client.readResource({ uri: 'freeocd://status' })).contents;
+        assert.ok(status && 'text' in status);
+        return status.text;
+      }
+      assert.match(String(await readStatus()), /"available": false/u);
+      writeFileSync(join(ipcDir, 'status.json'), '{');
+      await assert.rejects(readStatus(), { code: ErrorCode.InternalError, message: /status\.json contains invalid JSON/u });
+      writeFileSync(join(ipcDir, 'status.json'), '{"available":true}');
+      assert.equal(await readStatus(), '{"available":true}');
     } finally {
       await client.close();
       rmSync(ipcDir, { recursive: true, force: true });
