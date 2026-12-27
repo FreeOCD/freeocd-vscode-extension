@@ -143,7 +143,7 @@ async function main(): Promise<void> {
 
   activeServer = server;
   const resources = buildStaticResources();
-  watchStatusFile(server);
+  const stopWatchingStatus = watchStatusFile(server);
 
   // --------------------------------------------------------------------------
   // Tools
@@ -387,6 +387,21 @@ async function main(): Promise<void> {
   });
 
   const transport = new StdioServerTransport();
+  const closeServer = () => {
+    stopWatchingStatus();
+    void server.close().catch((err: unknown) => {
+      console.error('[freeocd-mcp] Failed to close stdio server:', err);
+      process.exitCode = 1;
+    });
+  };
+  server.onclose = () => {
+    closing = true;
+    stopWatchingStatus();
+    process.stdin.off('end', closeServer);
+    process.stdin.off('close', closeServer);
+  };
+  process.stdin.once('end', closeServer);
+  process.stdin.once('close', closeServer);
   await server.connect(transport);
 }
 
@@ -406,6 +421,7 @@ process.on('unhandledRejection', (reason) => {
 
 /** Set once in `main()`; used by `serverLog` after the transport connects. */
 let activeServer: Server | undefined;
+let closing = false;
 
 /** Resource URIs the client has subscribed to (spec: resources/subscribe). */
 const subscribedUris = new Set<string>();
@@ -473,11 +489,12 @@ function readStatusJson(): string {
  * of the `freeocd://status` resource. Debounced because the extension may
  * write the file in bursts.
  */
-function watchStatusFile(server: Server): void {
+function watchStatusFile(server: Server): () => void {
+  let watcher: fs.FSWatcher | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   try {
     fs.mkdirSync(IPC_DIR!, { recursive: true });
-    fs.watch(IPC_DIR!, (_event, filename) => {
+    watcher = fs.watch(IPC_DIR!, (_event, filename) => {
       // `filename` can be null on some platforms (notably macOS); treat that
       // as "something in the directory changed" and rely on the debounce.
       if ((filename !== null && filename !== 'status.json') || !subscribedUris.has(STATUS_RESOURCE_URI)) {
@@ -495,6 +512,11 @@ function watchStatusFile(server: Server): void {
   } catch (err) {
     console.error('[freeocd-mcp] Failed to watch status file:', err);
   }
+  return () => {
+    clearTimeout(debounce);
+    watcher?.close();
+    watcher = undefined;
+  };
 }
 
 /** Fetch stored target ids for completions, filtered by prefix. */
@@ -608,6 +630,9 @@ interface ForwardResponse {
 }
 
 async function forwardRequest(tool: string, args: unknown): Promise<unknown> {
+  if (closing) {
+    throw new Error('MCP client disconnected.');
+  }
   const requestId = randomUUID();
   const req: ForwardRequest = {
     requestId,
@@ -630,6 +655,9 @@ async function forwardRequest(tool: string, args: unknown): Promise<unknown> {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     while (Date.now() < deadline) {
       await sleep(50);
+      if (closing) {
+        throw new Error('MCP client disconnected.');
+      }
       if (!fs.existsSync(responseFile)) {
         continue;
       }

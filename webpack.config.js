@@ -53,7 +53,7 @@ const extensionConfig = {
     }),
     new CopyWebpackPlugin({
       patterns: [
-        { from: 'vendor/dapjs/dist/dap.umd.js', to: 'dap.umd.js', noErrorOnMissing: true },
+        { from: 'vendor/dapjs/dist/dap.umd.js', to: 'dap.umd.js' },
         { from: 'resources/icons', to: 'icons' },
         { from: 'resources/walkthrough', to: 'walkthrough' },
         { from: 'resources/tool-sets', to: 'tool-sets' },

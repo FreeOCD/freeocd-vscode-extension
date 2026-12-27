@@ -1,7 +1,11 @@
 import * as assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -25,4 +29,46 @@ suite('Bundled MCP server', () => {
       rmSync(ipcDir, { recursive: true, force: true });
     }
   });
+
+  for (const pending of [false, true]) {
+    test(pending ? 'cleans up an outstanding bridge request on EOF' : 'exits cleanly when stdin closes after a handshake', async () => {
+      const ipcDir = mkdtempSync(join(tmpdir(), 'freeocd-mcp-eof-'));
+      const child = spawn(process.execPath, [join(__dirname, '..', 'mcp-server.js')], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', FREEOCD_IPC_DIR: ipcDir, FREEOCD_REQUEST_TIMEOUT_MS: '30000' }
+      });
+      const lines = createInterface({ input: child.stdout });
+      const timeout = AbortSignal.timeout(5000);
+      const exited = once(child, 'exit', { signal: timeout });
+      try {
+        const reply = once(lines, 'line', { signal: timeout });
+        child.stdin.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } }
+        }) + '\n');
+        const [line] = await Promise.race([reply, exited.then(() => { throw new Error('Exited before initialization'); })]);
+        assert.ok(JSON.parse(line).result.serverInfo);
+        if (pending) {
+          child.stdin.write(JSON.stringify({
+            jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_targets' }
+          }) + '\n');
+          while (!readdirSync(ipcDir).some((name) => name.startsWith('request-') && name.endsWith('.json'))) {
+            await delay(25, undefined, { signal: timeout });
+          }
+        }
+        child.stdin.end();
+        assert.deepEqual(await exited, [0, null]);
+        assert.deepEqual(readdirSync(ipcDir), []);
+      } finally {
+        lines.close();
+        if (child.exitCode === null && child.signalCode === null && child.pid) {
+          const closed = once(child, 'close');
+          child.kill();
+          await closed;
+        }
+        rmSync(ipcDir, { recursive: true, force: true });
+      }
+    });
+  }
 });

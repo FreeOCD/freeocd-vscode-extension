@@ -44,8 +44,8 @@ export class FreeocdTaskProvider implements vscode.TaskProvider {
   public static readonly taskType = 'freeocd';
 
   constructor(
-    private readonly flasher: Flasher,
-    private readonly targets: TargetManager
+    private readonly flasher: Pick<Flasher, 'flash' | 'verify' | 'recover'>,
+    private readonly targets: Pick<TargetManager, 'getCurrent' | 'select'>
   ) {}
 
   public provideTasks(): vscode.ProviderResult<vscode.Task[]> {
@@ -92,7 +92,7 @@ export class FreeocdTaskProvider implements vscode.TaskProvider {
   }
 }
 
-class FreeocdTaskTerminal implements vscode.Pseudoterminal {
+export class FreeocdTaskTerminal implements vscode.Pseudoterminal {
   private readonly writeEmitter = new vscode.EventEmitter<string>();
   private readonly closeEmitter = new vscode.EventEmitter<number | void>();
   public readonly onDidWrite = this.writeEmitter.event;
@@ -101,8 +101,8 @@ class FreeocdTaskTerminal implements vscode.Pseudoterminal {
   constructor(
     private readonly def: FreeocdTaskDefinition,
     private readonly scope: TaskScope,
-    private readonly flasher: Flasher,
-    private readonly targets: TargetManager
+    private readonly flasher: Pick<Flasher, 'flash' | 'verify' | 'recover'>,
+    private readonly targets: Pick<TargetManager, 'getCurrent' | 'select'>
   ) {}
 
   public open(): void {
@@ -130,9 +130,13 @@ class FreeocdTaskTerminal implements vscode.Pseudoterminal {
             verifyAfterFlash: Boolean(this.def.verify)
           });
           break;
-        case 'verify':
-          await this.flasher.verify(this.resolveFile());
+        case 'verify': {
+          const result = await this.flasher.verify(this.resolveFile());
+          if (!result.success) {
+            throw new FreeOcdError(`Verify failed: ${result.mismatches} byte mismatch(es).`, 'VERIFY_FAILED');
+          }
           break;
+        }
         case 'recover':
           await this.flasher.recover();
           break;

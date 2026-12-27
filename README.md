@@ -36,7 +36,7 @@ critical moments of development. We hold ourselves to that standard:
 - **Auto-flash on save** for a single selected `.hex` file, with optional
   confirmation dialog.
 - **Full MCP surface**: tools, prompts, resources, and chat tool sets
-  (VS Code 1.101+ stable APIs).
+  (requires VS Code 1.102+).
 - **Target JSON + Zod schema**: nRF54L15 out of the box, AI-assisted
   workflow for any additional MCU.
 - **Tasks API**: chain flash / verify / recover from `tasks.json`.
@@ -75,7 +75,7 @@ workflow.
 ## MCP integration
 
 The extension auto-registers an MCP server with any VSCode-family IDE that
-implements `vscode.lm.registerMcpServerDefinitionProvider` (VS Code 1.101+,
+implements `vscode.lm.registerMcpServerDefinitionProvider` (VS Code 1.102+,
 Windsurf Next 1.110+). For other clients, run `FreeOCD: Setup MCP` to copy
 ready-to-paste JSON into your clipboard for:
 
@@ -85,7 +85,7 @@ ready-to-paste JSON into your clipboard for:
 
 ### Tool Sets
 
-VS Code 1.101+ lets you group MCP tools under a single `#mention` via a tool
+VS Code 1.102+ lets you group MCP tools under a single `#mention` via a tool
 sets file (the `contributes.chatToolSets` manifest entry does not exist).
 FreeOCD ships a ready-to-import JSONC file so you do not have to hand-craft
 one.

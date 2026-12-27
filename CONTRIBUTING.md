@@ -7,7 +7,7 @@ recipes.
 ## Prerequisites
 
 - **Node.js 26.x** (active LTS; CI and release builds use Node 26).
-- **VS Code 1.101+** (or Windsurf Next 1.110+, Cursor on a comparable base,
+- **VS Code 1.102+** (or Windsurf Next 1.110+, Cursor on a comparable base,
   Cline on top of VS Code).
 - **Git** with submodule support (`git clone --recurse-submodules`).
 - **Linux only**: `libusb-1.0-0-dev`, `libudev-dev`, and udev rules for
@@ -20,13 +20,14 @@ recipes.
 ```sh
 git clone --recurse-submodules https://github.com/FreeOCD/freeocd-vscode-extension.git
 cd freeocd-vscode-extension
-npm install
+npm ci
 npm run build:dapjs
 ```
 
-`npm run build:dapjs` runs `cd vendor/dapjs && npm install && npm run build`
-and produces `vendor/dapjs/dist/dap.umd.js`, which webpack copies to
-`out/dap.umd.js` during the extension build.
+`npm run build:dapjs` reuses `vendor/dapjs/node_modules` when present.
+Otherwise, it runs `npm ci --ignore-scripts` in the submodule if it has a
+lockfile, or `npm install --ignore-scripts` if not. It builds
+`vendor/dapjs/dist/dap.umd.js`, which webpack copies to `out/dap.umd.js`.
 
 ## Development workflow
 

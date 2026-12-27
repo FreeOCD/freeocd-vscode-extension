@@ -19,6 +19,8 @@
 
 import { HexParseError } from '../common/errors';
 
+const MAX_IMAGE_SPAN = 64 * 1024 * 1024;
+
 export interface ParsedHex {
   data: Uint8Array;
   startAddress: number;
@@ -37,10 +39,17 @@ export function parseIntelHex(hex: string): ParsedHex {
   let extendedAddress = 0;
   let minAddress = Number.POSITIVE_INFINITY;
   let maxAddress = 0;
+  let ended = false;
 
   for (const line of lines) {
-    if (!line.startsWith(':')) {
+    if (line.trim() === '') {
       continue;
+    }
+    if (ended) {
+      throw new HexParseError(`Unexpected content after EOF record: ${line}`);
+    }
+    if (!line.startsWith(':')) {
+      throw new HexParseError(`Expected a HEX record: ${line}`);
     }
 
     // Every HEX record encodes an even number of hex chars after the colon
@@ -53,11 +62,11 @@ export function parseIntelHex(hex: string): ParsedHex {
 
     const bytes: number[] = [];
     for (let i = 1; i < line.length; i += 2) {
-      const byte = parseInt(line.substr(i, 2), 16);
-      if (Number.isNaN(byte)) {
+      const pair = line.slice(i, i + 2);
+      if (!/^[0-9a-fA-F]{2}$/u.test(pair)) {
         throw new HexParseError(`Invalid hex byte at line: ${line}`);
       }
-      bytes.push(byte);
+      bytes.push(parseInt(pair, 16));
     }
 
     if (bytes.length < 5) {
@@ -92,6 +101,12 @@ export function parseIntelHex(hex: string): ParsedHex {
     switch (recordType) {
       case 0x00: {
         const fullAddress = extendedAddress + address;
+        if (fullAddress + recordData.length > 0x100000000) {
+          throw new HexParseError(`Data exceeds the 32-bit address space: ${line}`);
+        }
+        if (recordData.length === 0) {
+          break;
+        }
         for (let i = 0; i < recordData.length; i++) {
           entries.push({ address: fullAddress + i, value: recordData[i] });
         }
@@ -104,6 +119,10 @@ export function parseIntelHex(hex: string): ParsedHex {
         break;
       }
       case 0x01:
+        if (address !== 0 || byteCount !== 0) {
+          throw new HexParseError(`Invalid EOF record: ${line}`);
+        }
+        ended = true;
         break;
       case 0x02:
         if (recordData.length !== 2) {
@@ -111,7 +130,7 @@ export function parseIntelHex(hex: string): ParsedHex {
             `Extended segment address record must contain 2 data bytes: ${line}`
           );
         }
-        extendedAddress = ((recordData[0] << 8) | recordData[1]) << 4;
+        extendedAddress = (recordData[0] * 256 + recordData[1]) * 0x10;
         break;
       case 0x04:
         if (recordData.length !== 2) {
@@ -119,15 +138,14 @@ export function parseIntelHex(hex: string): ParsedHex {
             `Extended linear address record must contain 2 data bytes: ${line}`
           );
         }
-        extendedAddress = ((recordData[0] << 8) | recordData[1]) << 16;
+        extendedAddress = (recordData[0] * 256 + recordData[1]) * 0x10000;
         break;
       case 0x03:
       case 0x05:
         // start segment / linear address — ignored.
         break;
       default:
-        // Unknown record type; silently skip but log via caller if desired.
-        break;
+        throw new HexParseError(`Unsupported Intel HEX record type 0x${recordType.toString(16).padStart(2, '0')}: ${line}`);
     }
   }
 
@@ -136,6 +154,9 @@ export function parseIntelHex(hex: string): ParsedHex {
   }
 
   const size = maxAddress - minAddress;
+  if (size > MAX_IMAGE_SPAN) {
+    throw new HexParseError(`Intel HEX image spans ${size} bytes, exceeding the ${MAX_IMAGE_SPAN}-byte limit.`);
+  }
   const buffer = new Uint8Array(size);
   buffer.fill(0xff);
   for (const { address, value } of entries) {
