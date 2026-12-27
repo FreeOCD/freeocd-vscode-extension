@@ -7,8 +7,8 @@ recipes.
 ## Prerequisites
 
 - **Node.js 26.x** (active LTS; CI and release builds use Node 26).
-- **VS Code 1.101+** (or Windsurf Next 1.110+, Cursor on a comparable base,
-  Cline on top of VS Code).
+- **VS Code 1.123+** (the first desktop release with a Node.js 24
+  extension host), or an IDE based on a compatible VS Code version.
 - **Git** with submodule support (`git clone --recurse-submodules`).
 - **Linux only**: `libusb-1.0-0-dev`, `libudev-dev`, and udev rules for
   CMSIS-DAP (see `README.md` § Troubleshooting).
