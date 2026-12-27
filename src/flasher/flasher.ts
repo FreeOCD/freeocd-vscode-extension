@@ -58,6 +58,13 @@ export interface FlasherDeps {
   onAfterOperation?: (op: OperationType) => void | Promise<void>;
 }
 
+interface FlashWindow {
+  withProgress: typeof vscode.window.withProgress;
+  showInformationMessage(message: string): unknown;
+  showWarningMessage(message: string): unknown;
+  showErrorMessage(message: string): unknown;
+}
+
 export class Flasher {
   private readonly progressEmitter = new vscode.EventEmitter<FlashProgress>();
   public readonly onDidReportProgress = this.progressEmitter.event;
@@ -70,7 +77,7 @@ export class Flasher {
   // on this flag.
   private inProgress = false;
 
-  constructor(private readonly deps: FlasherDeps) {}
+  constructor(private readonly deps: FlasherDeps, private readonly window: FlashWindow = vscode.window) {}
 
   public dispose(): void {
     this.progressEmitter.dispose();
@@ -168,34 +175,50 @@ export class Flasher {
   ): Promise<void> {
     return this.runExclusive('FLASH', async () => {
       const requestId = options.requestId ?? genId();
-      const hex = await this.loadHex(uri);
-
-      // Phase 1: write image with its own progress UI.
-      await this.runFlashWithProgress(uri, hex, requestId);
-
-      // Phase 2: optional verify with an independent progress UI so the
-      // user can see the verify percentage, elapsed time, and ETA.
-      if (options.verifyAfterFlash) {
-        const result = await this.runVerifyWithProgress(uri, hex, requestId);
-        if (!result.success) {
-          const err = new FreeOcdError(
-            `Verify failed: ${result.mismatches} byte mismatch(es).`,
-            'VERIFY_FAILED'
-          );
-          vscode.window.showErrorMessage(
-            vscode.l10n.t('Flash failed: {0}', err.message)
-          );
-          log.error(err);
-          throw err;
-        }
-      }
-
-      // Phase 3: reset so the freshly-flashed image starts running.
-      // Failure here is non-fatal — the flash itself already succeeded.
+      const started = Date.now();
+      let percent = 0;
+      const onProgress = (update: FlashProgress): void => {
+        percent = update.percent;
+        this.emit(update);
+      };
       try {
-        await this.deps.getHandler().reset(this.deps.getDap());
-      } catch (resetErr) {
-        log.warn(`Post-flash reset warning: ${(resetErr as Error).message}`);
+        const hex = await this.loadHex(uri);
+        await this.runFlashWithProgress(uri, hex, requestId, onProgress);
+        if (options.verifyAfterFlash) {
+          const result = await this.runVerifyWithProgress(uri, hex, requestId, onProgress);
+          if (!result.success) {
+            throw new FreeOcdError(`Verify failed: ${result.mismatches} byte mismatch(es).`, 'VERIFY_FAILED');
+          }
+        }
+
+        let resetWarning: string | undefined;
+        try {
+          await this.deps.getHandler().reset(this.deps.getDap());
+        } catch (err) {
+          log.warn(`Post-flash reset warning: ${(err as Error).message}`);
+          resetWarning = options.verifyAfterFlash
+            ? vscode.l10n.t('Flash and verification succeeded, but resetting the target failed: {0}', (err as Error).message)
+            : vscode.l10n.t('Flash succeeded, but resetting the target failed: {0}', (err as Error).message);
+        }
+
+        const elapsedMs = Date.now() - started;
+        this.emit({ requestId, phase: 'done', percent: 100, bytesWritten: hex.size, bytesTotal: hex.size, elapsedMs, message: resetWarning });
+        if (resetWarning) {
+          this.window.showWarningMessage(resetWarning);
+        } else {
+          this.window.showInformationMessage(vscode.l10n.t('Flash completed successfully in {0} ms.', elapsedMs));
+        }
+        log.info(`Flash completed in ${elapsedMs} ms.`);
+      } catch (err) {
+        const message = (err as Error).message;
+        this.emit({ requestId, phase: 'error', percent, message, elapsedMs: Date.now() - started });
+        if (err instanceof CancelledError) {
+          this.window.showWarningMessage(vscode.l10n.t('Operation cancelled.'));
+        } else {
+          this.window.showErrorMessage(vscode.l10n.t('Flash failed: {0}', message));
+          log.error(err as Error);
+        }
+        throw err;
       }
     });
   }
@@ -316,12 +339,13 @@ export class Flasher {
   private async runFlashWithProgress(
     uri: vscode.Uri,
     hex: ParsedHex,
-    requestId: string
+    requestId: string,
+    emit: (update: FlashProgress) => void
   ): Promise<void> {
     const handler = this.deps.getHandler();
     const dap = this.deps.getDap();
 
-    await vscode.window.withProgress(
+    await this.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: vscode.l10n.t('Flashing {0} ({1} bytes)...', basename(uri), hex.size),
@@ -331,7 +355,7 @@ export class Flasher {
         const token = toCancellable(vsToken);
         const started = Date.now();
 
-        this.emit({ requestId, phase: 'preparing', percent: 0, elapsedMs: 0 });
+        emit({ requestId, phase: 'preparing', percent: 0, elapsedMs: 0 });
 
         let lastPct = 0;
         const onProgress = (pct: number, message?: string): void => {
@@ -350,7 +374,7 @@ export class Flasher {
             progress.report({ increment: delta, message: displayMessage });
           }
           lastPct = clamped;
-          this.emit({
+          emit({
             requestId,
             phase: 'writing',
             percent: clamped,
@@ -361,40 +385,7 @@ export class Flasher {
           });
         };
 
-        try {
-          await handler.flash(dap, hex.data, hex.startAddress, onProgress, token);
-          const elapsedMs = Date.now() - started;
-          this.emit({
-            requestId,
-            phase: 'done',
-            percent: 100,
-            bytesWritten: hex.size,
-            bytesTotal: hex.size,
-            elapsedMs
-          });
-          vscode.window.showInformationMessage(
-            vscode.l10n.t('Flash completed successfully in {0} ms.', elapsedMs)
-          );
-          log.info(`Flash completed in ${elapsedMs} ms.`);
-        } catch (err) {
-          const elapsedMs = Date.now() - started;
-          this.emit({
-            requestId,
-            phase: 'error',
-            percent: lastPct,
-            message: (err as Error).message,
-            elapsedMs
-          });
-          if (err instanceof CancelledError) {
-            vscode.window.showWarningMessage(vscode.l10n.t('Operation cancelled.'));
-          } else {
-            vscode.window.showErrorMessage(
-              vscode.l10n.t('Flash failed: {0}', (err as Error).message)
-            );
-            log.error(err as Error);
-          }
-          throw err;
-        }
+        await handler.flash(dap, hex.data, hex.startAddress, onProgress, token);
       }
     );
   }
@@ -410,12 +401,13 @@ export class Flasher {
   private async runVerifyWithProgress(
     uri: vscode.Uri,
     hex: ParsedHex,
-    requestId: string
+    requestId: string,
+    onFlashProgress?: (update: FlashProgress) => void
   ): Promise<{ success: boolean; mismatches: number }> {
     const handler = this.deps.getHandler();
     const dap = this.deps.getDap();
 
-    return vscode.window.withProgress(
+    return this.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: vscode.l10n.t('Verifying {0}...', basename(uri)),
@@ -425,7 +417,8 @@ export class Flasher {
         const token = toCancellable(vsToken);
         const started = Date.now();
 
-        this.emit({ requestId, phase: 'verifying', percent: 0, elapsedMs: 0 });
+        const emit = onFlashProgress ?? ((update: FlashProgress) => this.emit(update));
+        emit({ requestId, phase: 'verifying', percent: 0, elapsedMs: 0 });
 
         let lastPct = 0;
         const onProgress = (pct: number, message?: string): void => {
@@ -441,7 +434,7 @@ export class Flasher {
             progress.report({ increment: delta, message: displayMessage });
           }
           lastPct = clamped;
-          this.emit({
+          emit({
             requestId,
             phase: 'verifying',
             percent: clamped,
@@ -461,10 +454,15 @@ export class Flasher {
             token
           );
           const elapsedMs = Date.now() - started;
-          this.emit({ requestId, phase: 'done', percent: 100, elapsedMs });
+          if (!onFlashProgress) {
+            this.emit({ requestId, phase: 'done', percent: 100, elapsedMs });
+          }
           log.info(`Verify completed in ${elapsedMs} ms (${result.mismatches} mismatches).`);
           return result;
         } catch (err) {
+          if (onFlashProgress) {
+            throw err;
+          }
           const elapsedMs = Date.now() - started;
           this.emit({
             requestId,
