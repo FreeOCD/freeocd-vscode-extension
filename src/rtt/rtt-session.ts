@@ -154,7 +154,7 @@ export class RttSession {
         scanRange
       });
       const count = await handler.init(ownsDiscovery);
-      if (count < 0 || !ownsDiscovery()) {
+      if (count <= 0 || !ownsDiscovery()) {
         return null;
       }
 

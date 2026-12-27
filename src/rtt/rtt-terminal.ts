@@ -28,7 +28,11 @@ export class RttTerminal implements vscode.Pseudoterminal {
   private pollHandle: ReturnType<typeof setInterval> | undefined;
   private inputBuffer: number[] = [];
   private closed = false;
+  private disposed = false;
+  private polling = false;
+  private previousOutputEndedWithCr = false;
   private readonly decoder = new TextDecoder('utf-8');
+  private readonly encoder = new TextEncoder();
 
   constructor(
     private readonly rtt: RttHandler,
@@ -47,14 +51,11 @@ export class RttTerminal implements vscode.Pseudoterminal {
   }
 
   public dispose(): void {
-    if (this.closed) {
+    if (this.disposed) {
       return;
     }
-    this.closed = true;
-    if (this.pollHandle) {
-      clearInterval(this.pollHandle);
-      this.pollHandle = undefined;
-    }
+    this.disposed = true;
+    this.stopPolling();
     this.writeEmitter.dispose();
     this.closeEmitter.dispose();
     this.terminal?.dispose();
@@ -66,6 +67,9 @@ export class RttTerminal implements vscode.Pseudoterminal {
   // ==========================================================================
 
   public open(): void {
+    if (this.closed || this.pollHandle) {
+      return;
+    }
     this.writeEmitter.fire('\x1b[2m[FreeOCD RTT connected]\x1b[0m\r\n');
     this.pollHandle = setInterval(() => {
       void this.pollOnce();
@@ -73,20 +77,30 @@ export class RttTerminal implements vscode.Pseudoterminal {
   }
 
   public close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.stopPolling();
+    this.closeEmitter.fire();
+  }
+
+  private stopPolling(): void {
+    this.closed = true;
+    this.inputBuffer = [];
     if (this.pollHandle) {
       clearInterval(this.pollHandle);
       this.pollHandle = undefined;
     }
-    this.closeEmitter.fire();
   }
 
   public handleInput(data: string): void {
+    if (this.closed) {
+      return;
+    }
     // Local echo so the user sees what they typed.
     this.writeEmitter.fire(data.replace(/\r/gu, '\r\n'));
-    for (let i = 0; i < data.length; i++) {
-      const code = data.charCodeAt(i);
-      // Convert CR to LF for the target.
-      this.inputBuffer.push(code === 13 ? 10 : code);
+    for (const byte of this.encoder.encode(data.replace(/\r\n?/gu, '\n'))) {
+      this.inputBuffer.push(byte);
     }
   }
 
@@ -95,31 +109,38 @@ export class RttTerminal implements vscode.Pseudoterminal {
   // ==========================================================================
 
   private async pollOnce(): Promise<void> {
-    if (this.closed) {
+    if (this.closed || this.polling) {
       return;
     }
+    this.polling = true;
     try {
       const bytes = await this.rtt.read(0);
+      if (this.closed) {
+        return;
+      }
       if (bytes.length > 0) {
-        // Only translate bare LF to CRLF — if the firmware already emits
-        // CRLF sequences, the negative lookbehind prevents us from turning
-        // them into CR CR LF and producing extra blank lines.
-        const text = this.decoder
-          .decode(bytes, { stream: true })
-          .replace(/(?<!\r)\n/gu, '\r\n');
-        this.writeEmitter.fire(text);
+        const text = this.decoder.decode(bytes, { stream: true });
+        if (text) {
+          const prefix = this.previousOutputEndedWithCr ? '\r' : '';
+          this.previousOutputEndedWithCr = text.endsWith('\r');
+          this.writeEmitter.fire((prefix + text).replace(/(?<!\r)\n/gu, '\r\n').slice(prefix.length));
+        }
       }
       if (this.inputBuffer.length > 0) {
         const pending = Uint8Array.from(this.inputBuffer);
         this.inputBuffer = [];
         const written = await this.rtt.write(pending, 0);
-        if (written === -1) {
+        if (!this.closed && written === -1) {
           // Buffer full; put the bytes back at the head.
           this.inputBuffer.unshift(...Array.from(pending));
         }
       }
     } catch (err) {
-      log.warn(`RTT poll error: ${(err as Error).message}`);
+      if (!this.closed) {
+        log.warn(`RTT poll error: ${(err as Error).message}`);
+      }
+    } finally {
+      this.polling = false;
     }
   }
 }

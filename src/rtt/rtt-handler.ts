@@ -53,6 +53,9 @@ export interface RttOptions {
 const RTT_SIGNATURE_BYTES = new Uint8Array([
   0x53, 0x45, 0x47, 0x47, 0x45, 0x52, 0x20, 0x52, 0x54, 0x54
 ]); // "SEGGER RTT"
+const HEADER_SIZE = 24;
+const DESCRIPTOR_SIZE = 24;
+const MAX_BUFFERS_PER_DIRECTION = 64;
 
 export class RttHandler {
   private readonly scanStartAddress: number;
@@ -84,7 +87,10 @@ export class RttHandler {
   }
 
   public async init(shouldContinue: () => boolean): Promise<number> {
+    this.reset();
     log.info('Locating RTT control block...');
+    const scanned = new Set<number>();
+    let candidateError: unknown;
 
     for (let offset = 0; offset < this.scanRange; offset += this.scanStride) {
       if (!shouldContinue()) {
@@ -95,45 +101,90 @@ export class RttHandler {
           this.scanStartAddress + offset,
           this.scanBlockSize / 4
         );
-        const data = new Uint8Array(data32.buffer);
-        const sigIndex = indexOfBytes(data, RTT_SIGNATURE_BYTES);
-        if (sigIndex >= 0) {
-          this.rttCtrlAddr = this.scanStartAddress + offset + sigIndex;
-          log.info(`RTT control block found at 0x${this.rttCtrlAddr.toString(16)}`);
-          break;
+        const data = new Uint8Array(data32.buffer, data32.byteOffset, data32.byteLength);
+        for (let from = 0; from < data.length;) {
+          const sigIndex = indexOfBytes(data, RTT_SIGNATURE_BYTES, from);
+          if (sigIndex < 0) {
+            break;
+          }
+          from = sigIndex + RTT_SIGNATURE_BYTES.length;
+          const address = this.scanStartAddress + offset + sigIndex;
+          if (address % 4 !== 0 || address >= this.scanStartAddress + this.scanRange || scanned.has(address)) {
+            continue;
+          }
+          scanned.add(address);
+          if (!shouldContinue()) {
+            return -1;
+          }
+          try {
+            const candidate = await this.readCandidate(address, shouldContinue);
+            if (!shouldContinue()) {
+              return -1;
+            }
+            if (candidate) {
+              this.rttCtrlAddr = address;
+              this.numBufUp = candidate.numBufUp;
+              this.numBufDown = candidate.numBufDown;
+              this.bufUp = candidate.bufUp;
+              this.bufDown = candidate.bufDown;
+              this.initialized = true;
+              log.info(`RTT control block found at 0x${address.toString(16)}: ${this.numBufUp} up buffers, ${this.numBufDown} down buffers`);
+              return this.numBufUp + this.numBufDown;
+            }
+          } catch (err) {
+            candidateError ??= err;
+            log.warn(`RTT candidate error at 0x${address.toString(16)}: ${(err as Error).message}`);
+          }
         }
       } catch (err) {
         log.warn(`Scan error at offset 0x${offset.toString(16)}: ${(err as Error).message}`);
       }
     }
 
-    if (!shouldContinue()) {
-      return -1;
+    if (shouldContinue() && candidateError) {
+      throw candidateError;
     }
-    if (!this.rttCtrlAddr) {
-      log.warn('RTT control block not found.');
-      return -1;
+    log.warn('RTT control block not found.');
+    return -1;
+  }
+
+  private async readCandidate(address: number, shouldContinue: () => boolean) {
+    const header = await this.processor.readBlock(address, HEADER_SIZE / 4);
+    const bytes = new Uint8Array(header.buffer, header.byteOffset, header.byteLength);
+    if (bytes.length < HEADER_SIZE || indexOfBytes(bytes, RTT_SIGNATURE_BYTES, 0) !== 0) {
+      return undefined;
     }
-
-    const data32 = await this.processor.readBlock(this.rttCtrlAddr, this.scanBlockSize / 4);
-    const data = new Uint8Array(data32.buffer);
-    const dv = new DataView(data.buffer);
-
-    this.numBufUp = dv.getUint32(16, true);
-    this.numBufDown = dv.getUint32(20, true);
-    log.info(`RTT: ${this.numBufUp} up buffers, ${this.numBufDown} down buffers`);
-
-    for (let bufIndex = 0; bufIndex < this.numBufUp; bufIndex++) {
-      const bufOffset = 24 + bufIndex * 24;
-      this.bufUp[bufIndex] = parseBuffer(dv, bufOffset, this.rttCtrlAddr);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const numBufUp = view.getUint32(16, true);
+    const numBufDown = view.getUint32(20, true);
+    const count = numBufUp + numBufDown;
+    const size = count * DESCRIPTOR_SIZE;
+    const base = address + HEADER_SIZE;
+    if (!count || numBufUp > MAX_BUFFERS_PER_DIRECTION || numBufDown > MAX_BUFFERS_PER_DIRECTION ||
+        base + size > 0x100000000 || !shouldContinue()) {
+      return undefined;
     }
-    for (let bufIndex = 0; bufIndex < this.numBufDown; bufIndex++) {
-      const bufOffset = 24 + (this.numBufUp + bufIndex) * 24;
-      this.bufDown[bufIndex] = parseBuffer(dv, bufOffset, this.rttCtrlAddr);
+    const descriptors = await this.processor.readBlock(base, size / 4);
+    if (descriptors.byteLength < size) {
+      return undefined;
     }
-
-    this.initialized = true;
-    return this.numBufUp + this.numBufDown;
+    const table = new DataView(descriptors.buffer, descriptors.byteOffset, descriptors.byteLength);
+    const bufUp: Record<number, RttBuffer> = {};
+    const bufDown: Record<number, RttBuffer> = {};
+    let hasValidBuffer = false;
+    for (let i = 0; i < count; i++) {
+      const buffer = parseBuffer(table, i * DESCRIPTOR_SIZE, base);
+      hasValidBuffer ||= isValidBuffer(buffer);
+      if (i < numBufUp) {
+        bufUp[i] = buffer;
+      } else {
+        bufDown[i - numBufUp] = buffer;
+      }
+    }
+    if (!hasValidBuffer) {
+      return undefined;
+    }
+    return { numBufUp, numBufDown, bufUp, bufDown };
   }
 
   public async read(bufId: number = 0, maxBytes?: number): Promise<Uint8Array> {
@@ -146,6 +197,9 @@ export class RttHandler {
     }
     buf.rdOff = await this.processor.readMem32(buf.bufAddr + 16);
     buf.wrOff = await this.processor.readMem32(buf.bufAddr + 12);
+    if (!isValidBuffer(buf)) {
+      throw new Error(`Invalid RTT up buffer ${bufId} ring pointers.`);
+    }
 
     const available = buf.wrOff >= buf.rdOff
       ? buf.wrOff - buf.rdOff
@@ -182,6 +236,9 @@ export class RttHandler {
     }
     buf.rdOff = await this.processor.readMem32(buf.bufAddr + 16);
     buf.wrOff = await this.processor.readMem32(buf.bufAddr + 12);
+    if (!isValidBuffer(buf)) {
+      throw new Error(`Invalid RTT down buffer ${bufId} ring pointers.`);
+    }
 
     let numAvail: number;
     // Per the SEGGER RTT ring-buffer protocol, one byte must always remain
@@ -217,6 +274,12 @@ export class RttHandler {
   }
 }
 
+function isValidBuffer(buf: RttBuffer): boolean {
+  return buf.pBuffer !== 0 && buf.sizeOfBuffer > 0 &&
+    buf.pBuffer + buf.sizeOfBuffer <= 0x100000000 &&
+    buf.wrOff >= 0 && buf.wrOff < buf.sizeOfBuffer && buf.rdOff >= 0 && buf.rdOff < buf.sizeOfBuffer;
+}
+
 function parseBuffer(dv: DataView, bufOffset: number, baseAddr: number): RttBuffer {
   return {
     bufAddr: baseAddr + bufOffset,
@@ -233,12 +296,12 @@ function parseBuffer(dv: DataView, bufOffset: number, baseAddr: number): RttBuff
  * found, or -1 if not present. Unlike converting to a hex string and running
  * `indexOf`, this guarantees byte-aligned matches.
  */
-function indexOfBytes(haystack: Uint8Array, needle: Uint8Array): number {
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {
   if (needle.length === 0 || haystack.length < needle.length) {
     return -1;
   }
   const end = haystack.length - needle.length;
-  outer: for (let i = 0; i <= end; i++) {
+  outer: for (let i = from; i <= end; i++) {
     for (let j = 0; j < needle.length; j++) {
       if (haystack[i + j] !== needle[j]) {
         continue outer;

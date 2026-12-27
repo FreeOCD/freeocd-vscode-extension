@@ -107,7 +107,10 @@ suite('MCP DAP and RTT contracts', () => {
     let short = false;
     const reads: [number, number][] = [];
     const rtt = new RttHandler({
-      async readBlock() { return control; },
+      async readBlock(address, words) {
+        const offset = (address - base) / 4;
+        return control.subarray(offset, offset + words);
+      },
       async readMem32(address) { return address === base + 40 ? rd : 2; },
       async readBytes(address, count) {
         reads.push([address - ring, count]);

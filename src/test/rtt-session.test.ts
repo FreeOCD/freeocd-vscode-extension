@@ -83,15 +83,19 @@ suite('RTT unsuccessful scan', () => {
     const { events, lock, processor, session, connect } = fixture(false, false);
     processor.readBlock = async () => {
       events.push('read');
+      if (events.length === 4) {
+        return Uint32Array.of(0, 0x20001000, 8, 0, 0, 0);
+      }
       const header = new Uint32Array(6);
       new Uint8Array(header.buffer).set(Buffer.from('SEGGER RTT'));
+      header[4] = 1;
       return header;
     };
     try {
       const handler = await connect();
       assert.ok(handler?.getState().connected);
       assert.equal(await connect(), handler);
-      assert.deepEqual(events, ['halt', 'read', 'read', 'resume']);
+      assert.deepEqual(events, ['halt', 'read', 'read', 'read', 'resume']);
       assert.equal(lock.getCurrent(), 'RTT');
     } finally {
       await session.teardown();
