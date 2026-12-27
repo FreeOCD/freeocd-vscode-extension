@@ -63,6 +63,7 @@ suite('MCP DAP and RTT contracts', () => {
     let count = 0;
     let select = 0;
     let failApWrite = false;
+    let failApRead = false;
     const proxy = new CmsisDAP({
       packetSize: 64,
       async open() {},
@@ -79,7 +80,8 @@ suite('MCP DAP and RTT contracts', () => {
         }
       },
       async read() {
-        const status = failApWrite && packets.at(-1)?.[3] === 0x0d ? 4 : 1;
+        const request = packets.at(-1)?.[3];
+        const status = (failApWrite && request === 0x0d) || (failApRead && request === 0x0f) ? 4 : 1;
         return new DataView(Uint8Array.of(command, ...(command === 5 ? [count, status, 0, 0, 0, 0] : [0])).buffer);
       }
     }, 0);
@@ -118,6 +120,119 @@ suite('MCP DAP and RTT contracts', () => {
     assert.equal(select, 0);
     await call(ctx, 'dap_write_dp', { reg: 8, value: 0x010000f0 });
     assert.equal(select, 0x010000f0);
+
+    await call(ctx, 'dap_write_dp', { reg: 8, value: 0 });
+    assert.equal(await call(ctx, 'dap_read_ap', { apNum: 1, regOffset: 0xfc }), 0);
+    assert.equal(select, 0);
+    assert.equal(await call(ctx, 'dap_read_mem32', { address: 0 }), 0);
+    assert.equal(select, 0);
+    failApRead = true;
+    await assert.rejects(call(ctx, 'dap_read_ap', { apNum: 1, regOffset: 0xfc }), /FAULT/u);
+    assert.equal(select, 0);
+    const previousCount = packets.length;
+    for (const invalid of [{ apNum: 256 }, { regOffset: 0xfd }, { regOffset: 256 }]) {
+      await assert.rejects(call(ctx, 'dap_read_ap', { apNum: 0, regOffset: 0, ...invalid }), { code: 'ARG_VALIDATION' });
+    }
+    assert.equal(packets.length, previousCount);
+  });
+
+  test('rejects unaligned, empty and overflowing MEM-AP ranges before calling ADI', async () => {
+    const transfers: number[] = [];
+    const adi = {
+      readMem32(address: number) { transfers.push(address); return 0; },
+      readBytes(address: number) { transfers.push(address); return Uint8Array.of(42); },
+      writeBytes(address: number) { transfers.push(address); }
+    };
+    const ctx = {
+      connection: { isConnected: () => true, getDap: () => ({ adi, proxy: {} }) } as unknown as McpToolContext['connection'],
+      operationLock: new OperationLock()
+    };
+    const invalid: Array<[string, Record<string, unknown>]> = [
+      ['dap_read_mem16', { address: 1 }],
+      ['dap_write_mem16', { address: 1, value: 0 }],
+      ['dap_read_mem32', { address: 2 }],
+      ['dap_write_mem32', { address: 2, value: 0 }],
+      ['dap_read_block', { address: 1023, words: 1 }],
+      ['dap_read_block', { address: 0xfffffffc, words: 2 }],
+      ['dap_write_block', { address: 0xfffffffc, values: [0, 0] }],
+      ['dap_write_block', { address: 0, values: [] }],
+      ['dap_read_bytes', { address: 1, length: 0 }],
+      ['dap_read_bytes', { address: 0xffffffff, length: 2 }],
+      ['dap_write_bytes', { address: 0xffffffff, dataBase64: 'AAA=' }],
+      ['dap_write_bytes', { address: 1, dataBase64: '' }]
+    ];
+    for (const [tool, args] of invalid) {
+      await assert.rejects(call(ctx, tool, args), { code: 'ARG_VALIDATION' });
+    }
+    assert.deepEqual(transfers, []);
+    assert.equal(await call(ctx, 'dap_read_mem32', { address: 0xfffffffc }), 0);
+    assert.deepEqual(await call(ctx, 'dap_read_bytes', { address: 0xffffffff, length: 1 }), { bytesBase64: 'Kg==', length: 1 });
+    await call(ctx, 'dap_write_bytes', { address: 0xffffffff, dataBase64: 'Kg==' });
+    assert.deepEqual(transfers, [0xfffffffc, 0xffffffff, 0xffffffff]);
+  });
+
+  test('bounds decoded DAP writes and RTT read sizes', async () => {
+    const transfers: number[] = [];
+    const ctx = {
+      connection: {
+        isConnected: () => true,
+        getDap: () => ({ adi: { writeBytes: (_address: number, bytes: Uint8Array) => transfers.push(bytes.length) } })
+      },
+      getRtt: () => ({ read: (_id: number, max: number) => { transfers.push(max); return new Uint8Array(); } }),
+      operationLock: new OperationLock()
+    } as unknown as McpToolContext;
+    const write = (size: number) => call(ctx, 'dap_write_bytes', { address: 0, dataBase64: Buffer.alloc(size).toString('base64') });
+    await assert.rejects(write(16385), { code: 'ARG_VALIDATION' });
+    await assert.rejects(write(50000), { code: 'ARG_VALIDATION' });
+    await assert.rejects(call(ctx, 'rtt_read', { maxBytes: 65537 }), { code: 'ARG_VALIDATION' });
+    await assert.rejects(call(ctx, 'rtt_read', { maxBytes: 0 }), { code: 'ARG_VALIDATION' });
+    assert.deepEqual(transfers, []);
+    await write(16384);
+    assert.deepEqual(await call(ctx, 'rtt_read', { maxBytes: 65536 }), { bytesBase64: '', length: 0 });
+    assert.deepEqual(transfers, [16384, 65536]);
+  });
+
+  test('reads the explicit Cortex-M register list and bounds individual register IDs', async () => {
+    const { CortexM, CmsisDAP } = require('../dap.umd.js') as DapjsModule;
+    const proxy = new CmsisDAP({
+      packetSize: 64,
+      async open() {},
+      async close() {},
+      async write() {},
+      async read() { return new DataView(new ArrayBuffer(0)); }
+    }, 0);
+    const original = CortexM.prototype.readCoreRegister;
+    const originalWrite = CortexM.prototype.writeCoreRegister;
+    const read: number[] = [];
+    const written: Array<[number, number]> = [];
+    CortexM.prototype.readCoreRegister = async (id: number) => { read.push(id); return id; };
+    CortexM.prototype.writeCoreRegister = async (id: number, value: number) => { written.push([id, value]); };
+    try {
+      const ctx = {
+        connection: { isConnected: () => true, getDap: () => ({ proxy }) },
+        operationLock: new OperationLock()
+      } as unknown as McpToolContext;
+      for (const registerId of [-1, 128, 0.5]) {
+        await assert.rejects(call(ctx, 'processor_read_core_register', { registerId }), { code: 'ARG_VALIDATION' });
+        await assert.rejects(call(ctx, 'processor_write_core_register', { registerId, value: 0 }), { code: 'ARG_VALIDATION' });
+      }
+      assert.deepEqual(read, []);
+      assert.deepEqual(written, []);
+      const registers = [...Array.from({ length: 19 }, (_, id) => id), 20];
+      assert.deepEqual(await call(ctx, 'processor_read_core_registers', {}), registers);
+      assert.equal(await call(ctx, 'processor_read_core_register', { registerId: 20 }), 20);
+      assert.deepEqual(read, [...registers, 20]);
+      const fpu = [33, 64, 95];
+      for (const registerId of fpu) {
+        assert.equal(await call(ctx, 'processor_read_core_register', { registerId }), registerId);
+        assert.deepEqual(await call(ctx, 'processor_write_core_register', { registerId, value: 42 }), { ok: true });
+      }
+      assert.deepEqual(read, [...registers, 20, ...fpu]);
+      assert.deepEqual(written, fpu.map((id) => [id, 42]));
+    } finally {
+      CortexM.prototype.readCoreRegister = original;
+      CortexM.prototype.writeCoreRegister = originalWrite;
+    }
   });
 
   test('queues overlapping RTT consumers through the cursor update and recovers after a failed read', async () => {

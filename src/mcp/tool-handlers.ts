@@ -21,6 +21,7 @@ import type { McpRequest } from './mcp-bridge';
 import type { AutoFlashWatcher } from '../flasher/auto-flash-watcher';
 
 import { ALL_TOOLS, EXTENSION_TOOLS } from './tools';
+import { MAX_DAP_WRITE_BYTES } from './tools/dap-tools';
 import { DAP_PORT_DEBUG, DAP_TRANSFER_WRITE, DP_REG_SELECT, readAPReg, writeAPReg } from '../dap/dap-operations';
 import { FreeOcdError, NotConnectedError, NoTargetError } from '../common/errors';
 import { log } from '../common/logger';
@@ -356,6 +357,29 @@ function dapHandler(
   };
 }
 
+async function withApSelection<T>({ adi, proxy }: DapCallers, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    // Force the hardware write even if ADI already caches SELECT=0, then resync ADI's cache.
+    await proxy.transfer([{ port: DAP_PORT_DEBUG, mode: DAP_TRANSFER_WRITE, register: DP_REG_SELECT, value: 0 }]);
+    await adi.writeDP(DP_REG_SELECT, 0);
+  }
+}
+
+function validateMemoryAccess(address: number, byteLength: number, alignment = 1): void {
+  if (byteLength < 1 || address + byteLength > 0x1_0000_0000 || address % alignment !== 0) {
+    throw new FreeOcdError(`Invalid MEM-AP access: expected a non-empty range within 32-bit address space aligned to ${alignment} byte(s).`, 'ARG_VALIDATION');
+  }
+}
+
+function memoryWordHandler(method: string, bytes: number, write = false): ToolHandler {
+  return dapHandler((dap, args) => {
+    validateMemoryAccess(Number(args.address), bytes, bytes);
+    return write ? dap.callAdi(method, args.address, args.value) : dap.callAdi(method, args.address);
+  });
+}
+
 const dapHandlers: Record<string, ToolHandler> = {
   // Proxy
   dap_info: dapHandler((dap, args) => dap.callProxy('dapInfo', args.key)),
@@ -382,38 +406,41 @@ const dapHandlers: Record<string, ToolHandler> = {
   dap_read_dp: dapHandler((dap, args) => dap.callAdi('readDP', args.reg)),
   dap_write_dp: dapHandler((dap, args) => dap.callAdi('writeDP', args.reg, args.value)),
   dap_read_ap: dapHandler((dap, args) =>
-    readAPReg(dap.adi, Number(args.apNum), Number(args.regOffset))
+    withApSelection(dap, () => readAPReg(dap.adi, Number(args.apNum), Number(args.regOffset)))
   ),
-  dap_write_ap: dapHandler(async ({ adi, proxy }, args) => {
-    try {
-      await writeAPReg(adi, Number(args.apNum), Number(args.regOffset), Number(args.value));
-    } finally {
-      // Force the hardware write even if ADI already caches SELECT=0, then resync ADI's cache.
-      await proxy.transfer([{ port: DAP_PORT_DEBUG, mode: DAP_TRANSFER_WRITE, register: DP_REG_SELECT, value: 0 }]);
-      await adi.writeDP(DP_REG_SELECT, 0);
-    }
+  dap_write_ap: dapHandler(async (dap, args) => {
+    await withApSelection(dap, () => writeAPReg(dap.adi, Number(args.apNum), Number(args.regOffset), Number(args.value)));
     return { ok: true };
   }),
-  dap_read_mem8: dapHandler((dap, args) => dap.callAdi('readMem8', args.address)),
-  dap_read_mem16: dapHandler((dap, args) => dap.callAdi('readMem16', args.address)),
-  dap_read_mem32: dapHandler((dap, args) => dap.callAdi('readMem32', args.address)),
-  dap_write_mem8: dapHandler((dap, args) => dap.callAdi('writeMem8', args.address, args.value)),
-  dap_write_mem16: dapHandler((dap, args) => dap.callAdi('writeMem16', args.address, args.value)),
-  dap_write_mem32: dapHandler((dap, args) => dap.callAdi('writeMem32', args.address, args.value)),
+  dap_read_mem8: memoryWordHandler('readMem8', 1),
+  dap_read_mem16: memoryWordHandler('readMem16', 2),
+  dap_read_mem32: memoryWordHandler('readMem32', 4),
+  dap_write_mem8: memoryWordHandler('writeMem8', 1, true),
+  dap_write_mem16: memoryWordHandler('writeMem16', 2, true),
+  dap_write_mem32: memoryWordHandler('writeMem32', 4, true),
   dap_read_block: dapHandler(async (dap, args) => {
+    validateMemoryAccess(Number(args.address), Number(args.words) * 4, 4);
     const words = await dap.callAdi('readBlock', args.address, args.words);
     return Array.from((words as Uint32Array) ?? []);
   }),
-  dap_write_block: dapHandler((dap, args) =>
-    dap.callAdi('writeBlock', args.address, new Uint32Array((args.values as number[]) ?? []))
-  ),
+  dap_write_block: dapHandler((dap, args) => {
+    const values = args.values as number[];
+    validateMemoryAccess(Number(args.address), values.length * 4, 4);
+    return dap.callAdi('writeBlock', args.address, new Uint32Array(values));
+  }),
   dap_read_bytes: dapHandler(async (dap, args) => {
+    validateMemoryAccess(Number(args.address), Number(args.length));
     const bytes = (await dap.callAdi('readBytes', args.address, args.length)) as Uint8Array;
     return { bytesBase64: bufferToBase64(bytes), length: bytes.length };
   }),
-  dap_write_bytes: dapHandler((dap, args) =>
-    dap.callAdi('writeBytes', args.address, base64ToBuffer(String(args.dataBase64 ?? '')))
-  )
+  dap_write_bytes: dapHandler((dap, args) => {
+    const bytes = base64ToBuffer(String(args.dataBase64));
+    if (bytes.length > MAX_DAP_WRITE_BYTES) {
+      throw new FreeOcdError(`DAP byte writes are limited to ${MAX_DAP_WRITE_BYTES} decoded bytes.`, 'ARG_VALIDATION');
+    }
+    validateMemoryAccess(Number(args.address), bytes.length);
+    return dap.callAdi('writeBytes', args.address, bytes);
+  })
 };
 
 /** Wrap a processor handler with connection checking and a fresh CortexM handle. */
@@ -446,7 +473,9 @@ const processorHandlers: Record<string, ToolHandler> = {
   processor_read_core_register: processorHandler((cortex, args) =>
     cortex.readCoreRegister(Number(args.registerId))
   ),
-  processor_read_core_registers: processorHandler((cortex) => cortex.readCoreRegisters()),
+  processor_read_core_registers: processorHandler((cortex) =>
+    cortex.readCoreRegisters([...Array.from({ length: 19 }, (_, registerId) => registerId), 20])
+  ),
   processor_write_core_register: processorHandler(async (cortex, args) => {
     await cortex.writeCoreRegister(Number(args.registerId), Number(args.value));
     return { ok: true };

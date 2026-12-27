@@ -387,6 +387,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           vscode.workspace.getConfiguration('freeocd').get<number>('mcp.sessionLogSize', 200)
         );
       }
+      if (e.affectsConfiguration('freeocd.rtt.pollingInterval')) {
+        rttSession.setTerminalPollingInterval(
+          vscode.workspace.getConfiguration('freeocd').get<number>('rtt.pollingInterval', 100)
+        );
+      }
       if (e.affectsConfiguration('freeocd.hexFile')) {
         hexDecoration.setSelected(hexUriFromConfig());
         flasherTree.refresh();

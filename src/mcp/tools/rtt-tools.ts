@@ -17,7 +17,7 @@ export const rttDisconnectSchema = z.object({}).strict();
 export const rttReadSchema = z
   .object({
     bufId: z.number().int().min(0).optional(),
-    maxBytes: z.number().int().min(1).optional()
+    maxBytes: z.number().int().min(1).max(65536).optional()
   })
   .strict();
 export const rttWriteSchema = z

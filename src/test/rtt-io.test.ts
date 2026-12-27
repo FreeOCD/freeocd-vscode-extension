@@ -5,7 +5,7 @@ import { RttTerminal } from '../rtt/rtt-terminal';
 const base = 0x20000000;
 const ring = base + 0x200;
 
-function memory() {
+function memory(options = { scanBlockSize: 256, scanRange: 256, scanStride: 256 }, start = base) {
   const words = new Uint32Array(256);
   const bytes = new Uint8Array(words.buffer);
   const view = new DataView(words.buffer);
@@ -13,14 +13,14 @@ function memory() {
   const transfers: number[][] = [];
   const handler = new RttHandler({
     async readBlock(address, count) {
-      reads.push([address - base, count]);
-      return words.subarray((address - base) / 4, (address - base) / 4 + count);
+      reads.push([address - start, count]);
+      return words.subarray((address - start) / 4, (address - start) / 4 + count);
     },
     async readMem32(address) { return view.getUint32(address - base, true); },
     async readBytes(address, count) { transfers.push([address, count]); return bytes.slice(address - base, address - base + count); },
     async writeMem8(address, value) { transfers.push([address, value]); },
     async writeMem32(address, value) { transfers.push([address, value]); }
-  }, { scanBlockSize: 256, scanRange: 256, scanStride: 256 });
+  }, { ...options, scanStartAddress: start });
   return {
     handler, reads, transfers,
     header(offset: number, up: number, down: number) {
@@ -35,6 +35,36 @@ function memory() {
 }
 
 suite('RTT control block validation', () => {
+  test('allows descriptors past the scan end when they fit in 32-bit memory', async () => {
+    const start = 0xffff_ffd0;
+    const f = memory({ scanBlockSize: 64, scanRange: 24, scanStride: 64 }, start);
+    f.header(0, 1, 0);
+    f.descriptor(24, 8, 0, 0);
+    assert.equal(await f.handler.init(() => true), 1);
+    assert.equal(f.handler.getState().controlBlockAddress, start);
+    assert.deepEqual(f.reads, [[0, 6], [0, 6], [24, 6]]);
+  });
+
+  test('rejects a descriptor table that would wrap past 32-bit memory', async () => {
+    const f = memory({ scanBlockSize: 64, scanRange: 24, scanStride: 64 }, 0xffff_ffd4);
+    f.header(0, 1, 0);
+    f.descriptor(24, 8, 0, 0);
+    assert.equal(await f.handler.init(() => true), -1);
+    assert.deepEqual(f.reads, [[0, 6], [0, 6]]);
+  });
+
+  test('clamps final scan and ignores a candidate whose header would leave the range', async () => {
+    const f = memory({ scanBlockSize: 64, scanRange: 83, scanStride: 64 });
+    f.header(68, 1, 0);
+    assert.equal(await f.handler.init(() => true), -1);
+    assert.deepEqual(f.reads, [[0, 16], [64, 4]]);
+  });
+
+  test('skips reads when the scan range contains less than one word', async () => {
+    const f = memory({ scanBlockSize: 64, scanRange: 3, scanStride: 64 });
+    assert.equal(await f.handler.init(() => true), -1);
+    assert.deepEqual(f.reads, []);
+  });
   test('skips unaligned, oversized, empty and invalid candidates within the same scan block', async () => {
     const f = memory();
     f.header(1, 1, 0);
@@ -75,6 +105,38 @@ suite('RTT control block validation', () => {
     f.descriptor(48, 8, 7, 2);
     assert.equal(await f.handler.write(Uint8Array.of(12, 34)), 2);
     assert.deepEqual(f.transfers, [[ring + 7, 12], [ring, 34], [base + 60, 1]]);
+  });
+});
+
+suite('RTT polling configuration', () => {
+  test('clamps startup and live changes without opening a second terminal', () => {
+    const delays: number[] = [];
+    let clears = 0;
+    const start = global.setInterval;
+    const stop = global.clearInterval;
+    global.setInterval = ((_callback: () => void, delay: number) => {
+      delays.push(delay);
+      return {};
+    }) as typeof setInterval;
+    global.clearInterval = () => { clears++; };
+    const terminal = new RttTerminal(memory().handler, -1);
+    try {
+      terminal.open();
+      terminal.setPollingInterval(100000);
+      terminal.setPollingInterval(0);
+      terminal.setPollingInterval(NaN);
+      terminal.setPollingInterval(100);
+      assert.deepEqual(delays, [10, 5000, 10, 100]);
+      assert.equal(clears, 3);
+      terminal.close();
+      terminal.setPollingInterval(1000);
+      assert.equal(delays.length, 4);
+      assert.equal(clears, 4);
+    } finally {
+      terminal.dispose();
+      global.setInterval = start;
+      global.clearInterval = stop;
+    }
   });
 });
 

@@ -50,15 +50,10 @@ export interface DapjsModule {
  * @throws {FreeOcdError} with code `DAPJS_MISSING` if the bundle is absent or
  *   does not expose the expected exports.
  */
-export function loadDapjs(): DapjsModule {
-  const req: NodeRequire =
-    typeof __non_webpack_require__ === 'function'
-      ? __non_webpack_require__
-      : require;
-
+export function loadDapjs(loadBundle?: () => unknown): DapjsModule {
   let mod: unknown;
   try {
-    mod = req('./dap.umd.js');
+    mod = loadBundle ? loadBundle() : requireBundle();
   } catch (err) {
     throw new FreeOcdError(
       `DAPjs UMD bundle not found (${(err as Error).message}). ` +
@@ -70,15 +65,33 @@ export function loadDapjs(): DapjsModule {
   const dapjs = ((mod as { DAPjs?: DapjsModule })?.DAPjs ?? mod) as DapjsModule;
   if (
     !dapjs ||
-    typeof dapjs.CmsisDAP !== 'function' ||
-    typeof dapjs.ADI !== 'function' ||
-    typeof dapjs.CortexM !== 'function'
+    !isConstructor(dapjs.CmsisDAP) ||
+    !isConstructor(dapjs.ADI) ||
+    !isConstructor(dapjs.CortexM)
   ) {
     throw new FreeOcdError(
-      'DAPjs UMD bundle is malformed (missing CmsisDAP/ADI/CortexM). ' +
+      'DAPjs UMD bundle is malformed (expected CmsisDAP/ADI/CortexM constructors). ' +
         'Rebuild with `npm run build:dapjs`.',
       'DAPJS_MISSING'
     );
   }
   return dapjs;
+}
+
+function requireBundle(): unknown {
+  const bundled = typeof __non_webpack_require__ === 'function';
+  const req = bundled ? __non_webpack_require__ : require;
+  return req!(bundled ? './dap.umd.js' : '../dap.umd.js');
+}
+
+function isConstructor(value: unknown): boolean {
+  if (typeof value !== 'function' || typeof value.prototype !== 'object' || value.prototype === null) {
+    return false;
+  }
+  try {
+    Reflect.construct(Object, [], value);
+    return true;
+  } catch {
+    return false;
+  }
 }

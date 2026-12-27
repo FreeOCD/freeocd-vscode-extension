@@ -48,7 +48,7 @@ suite('RTT unsuccessful scan', () => {
       stateManager: new StateManager(),
       onSessionChanged: () => {}
     }, () => processor as unknown as CortexMProcessor);
-    return { events, lock, processor, session, connect: () => session.connect({ scanRange: 1 }) };
+    return { events, lock, processor, session, connect: () => session.connect({ scanRange: 48 }) };
   }
 
   test('resumes a previously running core before releasing the lock when no signature is found', async () => {
@@ -56,6 +56,20 @@ suite('RTT unsuccessful scan', () => {
     assert.equal(await connect(), null);
     assert.deepEqual(events, ['halt', 'read', 'resume']);
     assert.equal(lock.getCurrent(), null);
+  });
+
+  test('rejects malformed scan ranges before any CPU or memory operation', async () => {
+    const { events, lock, processor, session } = fixture(false, false);
+    processor.softReset = async () => { events.push('reset'); };
+    for (const options of [
+      { scanStart: NaN }, { scanStart: -4 }, { scanStart: 1 }, { scanStart: 0x1_0000_0000 },
+      { scanRange: 0 }, { scanRange: -1 }, { scanRange: 2.5 },
+      { scanStart: 0xffff_fffc, scanRange: 5 }
+    ]) {
+      await assert.rejects(session.connect(options), { code: 'ARG_VALIDATION' });
+      assert.deepEqual(events, []);
+      assert.equal(lock.getCurrent(), null);
+    }
   });
 
   test('preserves the scan exception even if restoring the core fails', async () => {

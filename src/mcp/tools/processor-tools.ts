@@ -16,15 +16,16 @@ import { z } from 'zod/v3';
 import type { ToolDefinition } from './tool-registry';
 
 const u32 = z.number().int().min(0).max(0xffffffff);
+const registerId = z.number().int().min(0).max(0x7f);
 
 export const processorGetStateSchema = z.object({}).strict();
 export const processorIsHaltedSchema = z.object({}).strict();
 export const processorHaltSchema = z.object({}).strict();
 export const processorResumeSchema = z.object({}).strict();
-export const processorReadRegSchema = z.object({ registerId: z.number().int().min(0) }).strict();
+export const processorReadRegSchema = z.object({ registerId }).strict();
 export const processorReadRegsSchema = z.object({}).strict();
 export const processorWriteRegSchema = z
-  .object({ registerId: z.number().int().min(0), value: u32 })
+  .object({ registerId, value: u32 })
   .strict();
 export const processorExecuteSchema = z
   .object({ address: u32, code: z.array(u32).min(1).max(512) })

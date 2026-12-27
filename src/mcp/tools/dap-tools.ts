@@ -44,8 +44,8 @@ export const dapResetSchema = z.object({}).strict();
 // ============================================================================
 export const dapReadRegSchema = z.object({ reg: u8 }).strict();
 export const dapWriteRegSchema = z.object({ reg: u8, value: u32 }).strict();
-export const dapReadApSchema = z.object({ apNum: u8, regOffset: u32 }).strict();
-export const dapWriteApSchema = z.object({ apNum: u8, regOffset: u8.multipleOf(4), value: u32 }).strict();
+export const dapReadApSchema = z.object({ apNum: u8, regOffset: u8.multipleOf(4) }).strict();
+export const dapWriteApSchema = dapReadApSchema.extend({ value: u32 });
 export const dapReadMemSchema = z.object({ address: u32 }).strict();
 export const dapWriteMemSchema = z.object({ address: u32, value: u32 }).strict();
 export const dapReadBlockSchema = z
@@ -57,8 +57,9 @@ export const dapWriteBlockSchema = z
 export const dapReadBytesSchema = z
   .object({ address: u32, length: z.number().int().min(1).max(16384) })
   .strict();
+export const MAX_DAP_WRITE_BYTES = 16384;
 export const dapWriteBytesSchema = z
-  .object({ address: u32, dataBase64: z.string() })
+  .object({ address: u32, dataBase64: z.string().min(1).max(Math.ceil(MAX_DAP_WRITE_BYTES / 3) * 4) })
   .strict();
 
 /** Read-only hardware inspection: `openWorldHint:true` because we still touch the probe. */

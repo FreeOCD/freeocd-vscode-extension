@@ -33,11 +33,28 @@ export class RttTerminal implements vscode.Pseudoterminal {
   private previousOutputEndedWithCr = false;
   private readonly decoder = new TextDecoder('utf-8');
   private readonly encoder = new TextEncoder();
+  private pollingIntervalMs = 100;
 
   constructor(
     private readonly rtt: RttHandler,
-    private readonly pollingIntervalMs: number = 100
-  ) {}
+    pollingIntervalMs: number = 100
+  ) {
+    this.setPollingInterval(pollingIntervalMs);
+  }
+
+  public setPollingInterval(interval: number): void {
+    const clamped = typeof interval !== 'number' || Number.isNaN(interval)
+      ? 100
+      : Math.trunc(Math.min(5000, Math.max(10, interval)));
+    if (clamped === this.pollingIntervalMs) {
+      return;
+    }
+    this.pollingIntervalMs = clamped;
+    if (this.pollHandle) {
+      clearInterval(this.pollHandle);
+      this.startPolling();
+    }
+  }
 
   public show(): vscode.Terminal {
     if (!this.terminal) {
@@ -71,6 +88,10 @@ export class RttTerminal implements vscode.Pseudoterminal {
       return;
     }
     this.writeEmitter.fire('\x1b[2m[FreeOCD RTT connected]\x1b[0m\r\n');
+    this.startPolling();
+  }
+
+  private startPolling(): void {
     this.pollHandle = setInterval(() => {
       void this.pollOnce();
     }, this.pollingIntervalMs);

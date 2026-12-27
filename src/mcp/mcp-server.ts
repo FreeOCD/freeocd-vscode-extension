@@ -57,9 +57,14 @@ declare const EXTENSION_VERSION: string;
 const IPC_DIR = process.env.FREEOCD_IPC_DIR;
 const EXTENSION_DIR = process.env.FREEOCD_EXTENSION_DIR;
 const REQUEST_TIMEOUT_MS = Number(process.env.FREEOCD_REQUEST_TIMEOUT_MS ?? '120000');
+const MAX_REQUEST_TIMEOUT_MS = 600000;
 
 if (!IPC_DIR) {
   console.error('[freeocd-mcp] FREEOCD_IPC_DIR environment variable is not set. Aborting.');
+  process.exit(2);
+}
+if (!Number.isInteger(REQUEST_TIMEOUT_MS) || REQUEST_TIMEOUT_MS < 1 || REQUEST_TIMEOUT_MS > MAX_REQUEST_TIMEOUT_MS) {
+  console.error(`[freeocd-mcp] FREEOCD_REQUEST_TIMEOUT_MS must be an integer between 1 and ${MAX_REQUEST_TIMEOUT_MS}. Aborting.`);
   process.exit(2);
 }
 
